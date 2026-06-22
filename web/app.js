@@ -125,7 +125,7 @@ const WALL_LABEL_ANGLES = [-45, -22, 0, 22, 45];
 
 const state = {
   data: EMPTY_IDENTITY,
-  mode: "api",
+  mode: "demo",
   view: "full",
   sort: "rank",
   parkFilter: "",
@@ -917,7 +917,7 @@ function hasCoordinateBackedTrails(data) {
 }
 
 async function hydrateCurrentRunTrails(reason = "Loading ball trails") {
-  if (!state.data?.player_id || hasCoordinateBackedTrails(state.data)) {
+  if (!state.data?.player_id || hasCoordinateBackedTrails(state.data) || !hasApiBase()) {
     return;
   }
   try {
@@ -933,6 +933,9 @@ async function hydrateCurrentRunTrails(reason = "Loading ball trails") {
 }
 
 async function runApi() {
+  if (!requireApiBase("Identity runs")) {
+    return;
+  }
   setBusy(true, "Loading identity data");
   setError("");
   const payload = await fetchIdentity(currentRunSpec());
@@ -964,11 +967,27 @@ function apiBase() {
   return $("#apiBaseInput").value.replace(/\/+$/, "");
 }
 
+function hasApiBase() {
+  return Boolean(apiBase());
+}
+
+function requireApiBase(action) {
+  if (hasApiBase()) {
+    return true;
+  }
+  setError(`${action} needs a ParkShift API. Run the local app or open this page with ?api_base=https://your-api-host.`);
+  setStatus("API unavailable", true);
+  return false;
+}
+
 async function handleSearch() {
   const query = $("#playerSearchInput").value.trim();
   const season = validSeason();
   if (!query) {
     setError("Enter a player name to search.");
+    return;
+  }
+  if (!requireApiBase("Player search")) {
     return;
   }
   try {
@@ -1272,6 +1291,9 @@ function handleAddBatch() {
 }
 
 async function handleLoadLeaders() {
+  if (!requireApiBase("Season leaders")) {
+    return;
+  }
   try {
     setBusy(true, "Loading season leaders");
     setError("");
@@ -1300,6 +1322,10 @@ async function handleLoadLeaders() {
 }
 
 async function loadParkProfiles() {
+  if (!hasApiBase()) {
+    state.parkProfiles = {};
+    return;
+  }
   try {
     const response = await fetch(`${apiBase()}/parks`);
     const payload = await response.json().catch(() => ({}));
@@ -1374,8 +1400,7 @@ function handleQueueLeaders() {
 }
 
 async function handleRunBatch() {
-  if (state.mode === "demo") {
-    setError("Batch runs use API mode.");
+  if (!requireApiBase("Batch runs")) {
     return;
   }
   if (!state.queue.length) {
@@ -1518,6 +1543,11 @@ async function handleShare() {
   url.searchParams.set("source_teams", $("#sourceTeamsInput").value.trim());
   url.searchParams.set("cat", selectedCat());
   url.searchParams.set("player_type", selectedPlayerType());
+  if (hasApiBase()) {
+    url.searchParams.set("api_base", apiBase());
+  } else {
+    url.searchParams.delete("api_base");
+  }
   try {
     await navigator.clipboard.writeText(url.toString());
     setStatus("Share link copied");
@@ -1574,7 +1604,7 @@ function bindEvents() {
       setSelectedCat(button.dataset.catMode);
       state.seasonLeaders = [];
       renderSeasonLeaders();
-      if (state.data?.player_id && previousCat !== state.selectedCat) {
+      if (state.data?.player_id && previousCat !== state.selectedCat && hasApiBase()) {
         try {
           setBusy(true, `Loading ${categoryLabel(state.selectedCat)}`);
           const payload = await fetchIdentity(identityRunSpec({...state.data, cat: state.selectedCat}));
@@ -1655,7 +1685,9 @@ function bindEvents() {
 function applyInitialUrlParams() {
   const params = new URLSearchParams(window.location.search);
   $("#seasonInput").max = String(MAX_TRANSLATION_YEAR);
-  if (window.location.protocol.startsWith("http")) {
+  if (params.has("api_base")) {
+    $("#apiBaseInput").value = params.get("api_base");
+  } else if (isLocalBackendOrigin()) {
     $("#apiBaseInput").value = window.location.origin;
   }
   if (params.has("player_id")) {
@@ -1681,7 +1713,14 @@ function applyInitialUrlParams() {
 }
 
 function shouldDefaultToApiMode() {
-  return window.location.protocol.startsWith("http");
+  return hasApiBase();
+}
+
+function isLocalBackendOrigin() {
+  if (!window.location.protocol.startsWith("http")) {
+    return false;
+  }
+  return ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
 }
 
 applyInitialUrlParams();
@@ -1689,6 +1728,8 @@ populateTargetParkSelect();
 bindEvents();
 if (shouldDefaultToApiMode()) {
   setMode("api");
+} else {
+  setMode("demo");
 }
 setView("full");
 render(state.data);

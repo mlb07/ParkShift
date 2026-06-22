@@ -54,6 +54,8 @@ def test_static_frontend_has_player_first_api_paths() -> None:
     assert "categoryLabel" in script
     assert "data-cat-mode" in html
     assert "shouldDefaultToApiMode" in script
+    assert "api_base" in script
+    assert "isLocalBackendOrigin" in script
     assert "parkshift.identityHistory.v1" in script
     assert "handleRunBatch" in script
     assert "renderComparison" in script
