@@ -1,13 +1,11 @@
 # ParkShift
 
-ParkShift is an early Home Run Translation Engine. It takes real Statcast batted
+ParkShift is a Home Run Translation Engine. It takes real Statcast batted
 balls and asks whether each ball would clear the wall in another MLB park.
 
 ## Status
 
-This is an early-stage experimental baseball analysis tool. Results are
-estimates and should not be treated as official MLB, Baseball Savant, Statcast,
-or betting-grade output.
+Results are estimates and should not be treated as official MLB, Baseball Savant, Statcast, or betting-grade output.
 
 ParkShift is not affiliated with Major League Baseball, Baseball Savant,
 Statcast, or any MLB club. It uses public baseball data sources and local
