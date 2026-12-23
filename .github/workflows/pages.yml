@@ -31,6 +31,18 @@ jobs:
       - name: Check frontend JavaScript
         run: node --check web/app.js
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install -e ".[dev]"
+
+      # The published site reads web/data/. A missing payload or a stale index
+      # would ship a page whose links 404, so check it before deploying.
+      - name: Check precomputed data set
+        run: python -m pytest tests/test_static_site_data.py tests/test_web_static.py -q
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
 

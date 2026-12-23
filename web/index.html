@@ -3,25 +3,75 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="ParkShift translates real batted balls into every MLB ballpark.">
     <title>ParkShift</title>
     <link rel="stylesheet" href="styles.css">
+    <script>
+      // Set the theme before first paint so the page never flashes the wrong palette.
+      (function () {
+        var stored = null;
+        try {
+          stored = localStorage.getItem("parkshift.theme.v1");
+        } catch (error) {
+          stored = null;
+        }
+        var dark = stored === "dark" || (stored !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
     <script defer src="app.js"></script>
   </head>
   <body>
     <div id="app" class="app-shell">
       <header class="topbar">
-        <h1>ParkShift</h1>
-        <div id="runStatus" class="visually-hidden" role="status">Ready</div>
+        <div class="topbar-inner">
+          <a class="wordmark" href="./" aria-label="ParkShift home">
+            <svg class="mark" viewBox="0 0 40 32" aria-hidden="true" focusable="false">
+              <path class="mark-arc" d="M3 28C8 8 26 2 37 6"></path>
+              <path class="mark-wall" d="M2 29h36"></path>
+              <circle class="mark-ball" cx="34" cy="7" r="4"></circle>
+            </svg>
+            <span class="wordmark-text">
+              <strong>ParkShift</strong>
+              <em>Home Run Translation Engine</em>
+            </span>
+          </a>
+
+          <div class="topbar-tools">
+            <div id="runStatus" class="run-status" role="status">Ready</div>
+            <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch color theme">
+              <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <circle cx="12" cy="12" r="4.6"></circle>
+                <path d="M12 1.6v2.6M12 19.8v2.6M22.4 12h-2.6M4.2 12H1.6M19.4 4.6l-1.9 1.9M6.5 17.5l-1.9 1.9M19.4 19.4l-1.9-1.9M6.5 6.5L4.6 4.6"></path>
+              </svg>
+              <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M20.5 14.6A9 9 0 1 1 9.4 3.5a7.2 7.2 0 0 0 11.1 11.1z"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
       </header>
 
       <main class="workspace">
         <section class="control-panel" aria-label="Controls">
+          <div class="panel-label">
+            <span class="eyebrow">Console</span>
+            <p class="panel-hint">Pick a player and a season, then translate every batted ball into all 30 parks.</p>
+          </div>
+
           <div class="field-grid">
-            <label>
+            <label class="field field-search">
               Player search
-              <input id="playerSearchInput" type="search" autocomplete="off">
+              <span class="input-shell">
+                <svg class="input-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <circle cx="10.8" cy="10.8" r="6.6"></circle>
+                  <path d="M15.6 15.6L21 21"></path>
+                </svg>
+                <input id="playerSearchInput" type="search" autocomplete="off" placeholder="Judge, Aaron">
+              </span>
             </label>
-            <label>
+            <label class="field field-season">
               Season
               <input id="seasonInput" type="number" min="2016" max="2026" value="2024">
             </label>
@@ -32,7 +82,7 @@
                 <button id="pitcherTypeButton" class="segmented" type="button" data-player-type="Pitcher">Pitcher</button>
               </div>
             </fieldset>
-            <fieldset class="mode-toggle" aria-label="Translation mode">
+            <fieldset class="mode-toggle mode-toggle-wide" aria-label="Translation mode">
               <legend>Translation mode</legend>
               <div class="segmented-row">
                 <button id="adjustedModeButton" class="segmented is-active" type="button" data-cat-mode="adj_xhr">Stadium Adjusted HR</button>
@@ -40,18 +90,26 @@
               </div>
             </fieldset>
           </div>
+
           <input id="playerIdInput" type="hidden">
           <input id="sourceTeamsInput" type="hidden">
           <input id="apiBaseInput" type="hidden" value="">
 
           <div class="action-row">
             <div class="button-row">
+              <button id="runButton" class="primary-button" type="button">
+                <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M6 4.5l13 7.5-13 7.5z"></path>
+                </svg>
+                Run
+              </button>
               <button id="searchButton" class="secondary-button" type="button">Search</button>
-              <button id="runButton" class="primary-button" type="button">Run</button>
+              <span class="button-divider" aria-hidden="true"></span>
               <button id="addBatchButton" class="secondary-button" type="button">Queue</button>
               <button id="runBatchButton" class="secondary-button" type="button">Run Queue</button>
             </div>
           </div>
+
           <div id="playerResults" class="player-results" aria-label="Player search results"></div>
           <p id="errorMessage" class="error-message" hidden></p>
 
@@ -59,10 +117,13 @@
             <section class="workflow-panel" aria-label="Batch queue">
               <div class="mini-heading">
                 <p class="eyebrow">Batch Queue</p>
-                <button id="clearBatchButton" class="text-button" type="button">Clear</button>
+                <div class="mini-actions">
+                  <button id="clearBatchButton" class="text-button" type="button">Clear</button>
+                </div>
               </div>
               <div id="batchQueue" class="mini-list"></div>
             </section>
+
             <section class="workflow-panel" aria-label="Recent runs">
               <div class="mini-heading">
                 <p class="eyebrow">Recent Runs</p>
@@ -74,11 +135,11 @@
               </div>
               <div id="runHistory" class="mini-list"></div>
             </section>
+
             <section class="workflow-panel" aria-label="Season leaders">
               <div class="mini-heading">
                 <p id="seasonLeadersHeading" class="eyebrow">Season Leaders</p>
                 <div class="mini-actions">
-                  <button id="toggleLeadersPanelButton" class="text-button" type="button">Hide</button>
                   <select id="leaderboardOrderSelect" class="mini-select" aria-label="Leaderboard order">
                     <option value="high" selected>Most HR</option>
                     <option value="low">Fewest HR</option>
@@ -90,9 +151,29 @@
                   </select>
                   <button id="loadLeadersButton" class="text-button" type="button">Load</button>
                   <button id="queueLeadersButton" class="text-button" type="button">Queue All</button>
+                  <button id="toggleLeadersPanelButton" class="text-button" type="button">Hide</button>
                 </div>
               </div>
               <div id="seasonLeaders" class="mini-list"></div>
+            </section>
+
+            <section class="workflow-panel workflow-panel-wide" aria-label="Club fit">
+              <div class="mini-heading">
+                <p id="teamFitHeading" class="eyebrow">Club Fit</p>
+                <div class="mini-actions">
+                  <select id="teamFitOrderSelect" class="mini-select" aria-label="Club fit order">
+                    <option value="best" selected>Best fit</option>
+                    <option value="worst">Worst fit</option>
+                  </select>
+                  <select id="teamFitLimitSelect" class="mini-select" aria-label="Club fit limit">
+                    <option value="5">Top 5</option>
+                    <option value="8" selected>Top 8</option>
+                    <option value="30">All 30</option>
+                  </select>
+                  <button id="toggleTeamFitButton" class="text-button" type="button">Hide</button>
+                </div>
+              </div>
+              <div id="teamFitList" class="mini-list"></div>
             </section>
           </div>
         </section>
@@ -119,21 +200,24 @@
             <article class="metric-card">
               <span id="changeLabel">Park Change</span>
               <strong id="helpHurt">+0.0</strong>
+              <em id="helpHurtInterval" class="metric-interval" hidden></em>
             </article>
           </div>
+
+          <p id="sourceNotice" class="source-notice" hidden></p>
         </section>
 
         <section class="content-grid">
           <div class="rankings-section">
             <div class="section-heading">
-              <div>
+              <div class="section-title">
                 <p class="eyebrow">Park Translation</p>
                 <h2>All MLB Parks</h2>
               </div>
               <div class="table-tools">
                 <label class="compact-label">
                   Park filter
-                  <input id="parkFilterInput" type="search" autocomplete="off">
+                  <input id="parkFilterInput" type="search" autocomplete="off" placeholder="Filter parks">
                 </label>
                 <label class="compact-label">
                   Sort
@@ -145,8 +229,10 @@
                     <option value="park_name">Park A-Z</option>
                   </select>
                 </label>
-                <button id="exportCsvButton" class="icon-button" type="button" title="Export CSV" aria-label="Export CSV">CSV</button>
-                <button id="shareButton" class="icon-button" type="button" title="Copy share link" aria-label="Copy share link">Link</button>
+                <div class="icon-button-row">
+                  <button id="exportCsvButton" class="icon-button" type="button" title="Export CSV" aria-label="Export CSV">CSV</button>
+                  <button id="shareButton" class="icon-button" type="button" title="Copy share link" aria-label="Copy share link">Link</button>
+                </div>
               </div>
             </div>
 
@@ -165,20 +251,38 @@
                 <tbody id="parksTableBody"></tbody>
               </table>
             </div>
+
+            <p class="table-legend">
+              <span class="legend-item"><span class="source-dot" aria-hidden="true"></span> Actual home park</span>
+              <span class="legend-item">Score is the change against the player's home split average.</span>
+            </p>
           </div>
 
           <aside class="detail-panel" aria-label="Details">
             <div class="mini-heading detail-heading">
               <p class="eyebrow">Ball Map</p>
-              <button id="toggleTrailsButton" class="text-button" type="button">Hide Trails</button>
+              <div class="mini-actions">
+                <button id="toggleOverlayButton" class="text-button" type="button">Compare</button>
+                <button id="toggleTrailsButton" class="text-button" type="button">Hide Trails</button>
+              </div>
             </div>
+            <label class="compare-label">
+              Compare against
+              <select id="compareParkSelect" aria-label="Park to compare against"></select>
+            </label>
             <div id="parkVisual" class="park-visual" aria-label="Selected park home run map"></div>
             <div id="ballTooltip" class="ball-tooltip" hidden></div>
+            <div id="swingSummary" class="swing-summary" hidden></div>
 
             <div class="side-section">
               <p class="eyebrow">Selected Park</p>
               <h3 id="selectedParkTitle">No run</h3>
               <p id="selectedParkMeta" class="side-value">0 total HR, 0 home HR</p>
+            </div>
+
+            <div class="side-section">
+              <p class="eyebrow">Ball Mix</p>
+              <div id="nearMiss" class="near-miss"></div>
             </div>
 
             <div class="side-section">
@@ -202,6 +306,11 @@
             </dl>
           </aside>
         </section>
+
+        <footer class="site-footer">
+          <p>Early-stage experimental analysis. Estimates only, not official MLB, Baseball Savant, or Statcast output.</p>
+          <p>ParkShift is not affiliated with Major League Baseball or any MLB club.</p>
+        </footer>
       </main>
     </div>
   </body>

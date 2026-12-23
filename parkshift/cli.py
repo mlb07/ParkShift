@@ -17,6 +17,8 @@ from parkshift.parks import load_parks
 from parkshift.report import render_identity_report
 from parkshift.savant_hr import SavantHomeRunError, get_leaderboard, search_player_rows
 from parkshift.schedule import fetch_schedule, game_context_by_pk, load_schedule_file
+from parkshift.snapshot import build_snapshot
+from parkshift.teamfit import TeamFitError, get_team_fit
 from parkshift.statcast import (
     dataframe_to_batted_balls,
     fetch_statcast_batter,
@@ -180,6 +182,45 @@ def main() -> None:
     players.add_argument("--format", choices=["text", "json"], default="text")
     players.add_argument("--no-cache", action="store_true")
 
+    team_fit = subparsers.add_parser(
+        "team-fit",
+        help="Project a player's season onto every club's home park and road slate.",
+    )
+    team_fit_source = team_fit.add_mutually_exclusive_group(required=True)
+    team_fit_source.add_argument("--player", help="Player name, e.g. 'Aaron Judge'.")
+    team_fit_source.add_argument("--player-id", help="MLBAM player id.")
+    team_fit.add_argument("--year", type=int, required=True)
+    team_fit.add_argument("--cat", default="xhr", choices=["xhr", "adj_xhr"])
+    team_fit.add_argument(
+        "--player-type", default="Batter", choices=["Batter", "Pitcher"]
+    )
+    team_fit.add_argument("--source-team", help="Override the player's current club.")
+    team_fit.add_argument("--source-teams", nargs="+", help="Override for traded players.")
+    team_fit.add_argument("--game-types", nargs="+", default=["R"])
+    team_fit.add_argument(
+        "--teams",
+        nargs="+",
+        help="Only project these destination clubs, e.g. BOS LAD SD.",
+    )
+    team_fit.add_argument("--top", type=int, default=10)
+    team_fit.add_argument("--format", choices=["text", "json", "csv"], default="text")
+    team_fit.add_argument("--no-cache", action="store_true")
+
+    snapshot = subparsers.add_parser(
+        "snapshot",
+        help="Pin a season of Savant and schedule data to disk for offline runs.",
+    )
+    snapshot.add_argument("--year", type=int, required=True)
+    snapshot.add_argument("--output-dir", required=True)
+    snapshot.add_argument("--cat", default="xhr", choices=["xhr", "adj_xhr"])
+    snapshot.add_argument(
+        "--player-type", default="Batter", choices=["Batter", "Pitcher"]
+    )
+    snapshot.add_argument("--top", type=int, default=50)
+    snapshot.add_argument("--player-ids", nargs="+")
+    snapshot.add_argument("--no-cache", action="store_true")
+    snapshot.add_argument("--quiet", action="store_true")
+
     app = subparsers.add_parser("app", help="Run the local ParkShift web app.")
     app.add_argument("--host", default="127.0.0.1")
     app.add_argument("--port", type=int, default=8000)
@@ -196,6 +237,10 @@ def main() -> None:
         run_demo(args)
     elif args.command == "players":
         run_players(args)
+    elif args.command == "team-fit":
+        run_team_fit(args)
+    elif args.command == "snapshot":
+        run_snapshot(args)
     elif args.command == "app":
         run_app(args)
 
@@ -337,6 +382,103 @@ def run_players(args: argparse.Namespace) -> None:
         )
 
 
+def run_team_fit(args: argparse.Namespace) -> None:
+    report = get_team_fit(
+        player=args.player,
+        player_id=args.player_id,
+        year=args.year,
+        source_team=args.source_team,
+        source_teams=tuple(args.source_teams) if args.source_teams else None,
+        cat=args.cat,
+        player_type=args.player_type,
+        game_types=tuple(args.game_types),
+        destinations=tuple(args.teams) if args.teams else None,
+        use_cache=not args.no_cache,
+    )
+
+    if args.format == "json":
+        print(json.dumps(report.to_dict(), indent=2))
+        return
+    if args.format == "csv":
+        header = [
+            "team",
+            "park_name",
+            "is_current_team",
+            "projected_home_hr",
+            "projected_road_hr",
+            "projected_total_hr",
+            "actual_total_hr",
+            "delta_vs_actual",
+        ]
+        print(",".join(header))
+        for projection in report.projections:
+            data = projection.to_dict()
+            print(",".join(str(data[column]) for column in header))
+        return
+
+    hr_noun = "HR allowed" if report.player_type == "Pitcher" else "HR"
+    print(f"Player: {report.player_name or report.player_id or 'Unknown'}")
+    print(f"Season: {report.season or args.year}")
+    print(f"Current club: {', '.join(report.current_teams)}")
+    print(f"Mode: {report.cat}")
+    print(f"Game types: {', '.join(report.game_types) or 'all'}")
+    print()
+    print(f"Actual season {hr_noun}: {report.actual_total_hr}")
+    print(f"Home HR-candidate balls: {report.home_balls}")
+    print(f"Road HR-candidate balls: {report.road_balls}")
+    if report.unmapped_road_balls:
+        print(f"Neutral-site balls excluded: {report.unmapped_road_balls}")
+    print()
+    better = "fewest" if report.player_type == "Pitcher" else "most"
+    print(f"Projected season {hr_noun} by club ({better} first):")
+    print()
+    rows = [
+        {
+            "team": projection.team,
+            "park": projection.park_name,
+            "home": round(projection.projected_home_hr, 1),
+            "road": round(projection.projected_road_hr, 1),
+            "total": round(projection.projected_total_hr, 1),
+            "delta": round(projection.delta_vs_actual, 1),
+            "current": "*" if projection.is_current_team else "",
+        }
+        for projection in report.projections[: args.top]
+    ]
+    try:
+        import pandas as pd
+
+        print(pd.DataFrame(rows).to_string(index=False))
+    except ImportError:
+        for row in rows:
+            print(
+                f"{row['team']:<5}{row['park']:<30}{row['home']:>6}"
+                f"{row['road']:>7}{row['total']:>8}{row['delta']:>+8} {row['current']}"
+            )
+    print()
+    print("* current club. Road totals are expectations over that club's road slate.")
+
+
+def run_snapshot(args: argparse.Namespace) -> None:
+    manifest = build_snapshot(
+        year=args.year,
+        output_dir=args.output_dir,
+        cat=args.cat,
+        player_type=args.player_type,
+        top=args.top,
+        player_ids=tuple(args.player_ids) if args.player_ids else None,
+        use_cache=not args.no_cache,
+        progress=not args.quiet,
+    )
+    print()
+    print(f"Snapshot written to {args.output_dir}")
+    print(f"  season: {manifest.year} ({manifest.cat}, {manifest.player_type})")
+    print(f"  leaderboard rows: {manifest.leaderboard_rows}")
+    print(f"  players with details: {manifest.detail_players}")
+    print(f"  detail rows: {manifest.detail_rows}")
+    if manifest.failed_players:
+        print(f"  failed players: {', '.join(manifest.failed_players)}")
+
+
 def run_app(args: argparse.Namespace) -> None:
     try:
         import uvicorn
@@ -388,6 +530,29 @@ def print_identity_text(identity, *, year: int, top: int, debug: bool) -> None:
         f"{effect_label}: {identity.help_hurt:+.1f} HR "
         f"({identity.help_hurt_label})"
     )
+    if identity.has_interval:
+        confidence = int(round(identity.bootstrap_confidence * 100))
+        print(
+            f"  {confidence}% interval: "
+            f"{identity.help_hurt_low:+.1f} to {identity.help_hurt_high:+.1f} HR "
+            f"({identity.bootstrap_resamples} resamples over "
+            f"{identity.home_hr_candidate_batted_balls} balls)"
+        )
+        if not identity.help_hurt_is_significant:
+            print(
+                "  Interval includes zero, so this park effect is not "
+                "distinguishable from neutral."
+            )
+    print(
+        f"Ball mix: {identity.no_doubt_hr} clear all 30 parks, "
+        f"{identity.park_dependent_hr} park-dependent, "
+        f"{identity.dead_balls} clear none"
+    )
+    if identity.source_team_inference == "leaderboard":
+        print(
+            "  Source team came from the season leaderboard, which reports one "
+            "club per season. Pass --source-teams if this player was traded."
+        )
     if (
         identity.skipped_missing_game
         or identity.skipped_game_type
@@ -446,6 +611,6 @@ if __name__ == "__main__":
         main()
     except BrokenPipeError:
         sys.exit(1)
-    except (IdentityError, SavantHomeRunError, ValueError) as exc:
+    except (IdentityError, SavantHomeRunError, TeamFitError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(2)

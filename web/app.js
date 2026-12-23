@@ -122,6 +122,9 @@ const HISTORY_KEY = "parkshift.identityHistory.v1";
 const MAX_HISTORY = 30;
 const HOME_PLATE = {x: 50, y: 91};
 const WALL_LABEL_ANGLES = [-45, -22, 0, 22, 45];
+const STATIC_DATA_DIR = "data";
+const STATIC_INDEX_URL = `${STATIC_DATA_DIR}/index.json`;
+const NO_DOUBT_PARK_COUNT = 30;
 
 const state = {
   data: EMPTY_IDENTITY,
@@ -141,6 +144,12 @@ const state = {
   leaderboardOrder: "high",
   parkProfiles: {},
   showTrails: true,
+  showOverlay: true,
+  comparePark: "",
+  teamFit: null,
+  teamFitPanelOpen: true,
+  staticIndex: null,
+  apiBaseWasGuessed: false,
   visualLoading: false,
   historyPanelOpen: false,
   leaderboardPanelOpen: true,
@@ -467,9 +476,22 @@ function render(data) {
   $("#helpHurt").closest(".metric-card").classList.toggle("is-positive", isGoodEffect);
   $("#helpHurt").closest(".metric-card").classList.toggle("is-negative", !isGoodEffect);
 
+  syncTeamFit(data);
+  renderConfidence(data);
+  renderSourceNotice(data);
   renderTable(data, rows);
+  renderCompareSelect(data, selected);
   renderSelectedPark(data, selected, best, worst);
+  renderTeamFit();
   renderPanelStates();
+}
+
+function dependentBadge(park) {
+  const dependent = Number(park.park_dependent_hr) || 0;
+  if (!dependent) {
+    return "";
+  }
+  return `<span class="dependent-badge" title="${dependent} of these clear fewer than all 30 parks">${dependent}p</span>`;
 }
 
 function renderTable(data, rows) {
@@ -492,7 +514,10 @@ function renderTable(data, rows) {
           </button>
         </td>
         <td class="hr-cell">${formatInteger(projectedTotalHr(data, park))}</td>
-        <td class="hr-cell">${formatInteger(park.translated_hr)}</td>
+        <td class="hr-cell">
+          ${formatInteger(park.translated_hr)}
+          ${dependentBadge(park)}
+        </td>
         <td class="score-cell ${isGoodScore ? "is-good" : "is-bad"}">${signed(park.parkshift_score)}</td>
         <td class="fit-cell">
           <div class="bar-track" aria-hidden="true">
@@ -619,22 +644,137 @@ function spreadOverlappingPoints(items) {
   return items.map((item) => ({...item, visualPoint: item.visualPoint || item.point}));
 }
 
+// -- Ball data ---------------------------------------------------------------
+// `home_balls` holds every home HR-candidate ball once, with a 30-character
+// flag string saying which parks it clears. That is what makes the comparison
+// overlay possible: it carries the balls that *fail* in a park, not just the
+// ones that clear. Older payloads only had per-park `home_runs`, so fall back
+// to those when the ball set is absent.
+
+function parkIndex(data, parkId) {
+  const order = data?.park_order || [];
+  return order.indexOf(parkId);
+}
+
+function ballClears(ball, index) {
+  return index >= 0 && String(ball.park_flags || "")[index] === "1";
+}
+
+function comparisonParkId(data, park) {
+  if (state.comparePark && state.comparePark !== park.park_id) {
+    return state.comparePark;
+  }
+  const sources = Array.isArray(data.source_park_ids) ? data.source_park_ids : [];
+  const fallback = sources.find((parkId) => parkId !== park.park_id);
+  return fallback || "";
+}
+
+function markersForPark(data, park) {
+  const balls = Array.isArray(data.home_balls) ? data.home_balls : [];
+  if (!balls.length) {
+    return (Array.isArray(park.home_runs) ? park.home_runs : []).map((marker) => ({
+      ...marker,
+      status: "clears",
+    }));
+  }
+  const selectedIndex = parkIndex(data, park.park_id);
+  const compareId = state.showOverlay ? comparisonParkId(data, park) : "";
+  const compareIndex = compareId ? parkIndex(data, compareId) : -1;
+
+  return balls
+    .map((ball) => {
+      const here = ballClears(ball, selectedIndex);
+      const there = compareIndex >= 0 ? ballClears(ball, compareIndex) : here;
+      let status = "clears";
+      if (compareIndex >= 0 && here && !there) {
+        status = "gained";
+      } else if (compareIndex >= 0 && !here && there) {
+        status = "lost";
+      } else if (!here) {
+        status = "short";
+      }
+      return {...ball, status};
+    })
+    .filter((ball) => ball.status !== "short" || state.showOverlay);
+}
+
+function swingCounts(markers) {
+  return {
+    gained: markers.filter((marker) => marker.status === "gained").length,
+    lost: markers.filter((marker) => marker.status === "lost").length,
+  };
+}
+
 function renderSelectedPark(data, park, best, worst) {
-  const markers = Array.isArray(park.home_runs) ? park.home_runs : [];
+  const markers = markersForPark(data, park);
   const profile = parkProfile(park.park_id);
+  const compareId = state.showOverlay ? comparisonParkId(data, park) : "";
+  const compareProfile = compareId ? parkProfile(compareId) : null;
+  const comparePark = compareId ? findPark(data, compareId) : null;
 
   $("#selectedParkTitle").textContent = park.park_name || "No park";
-  $("#selectedParkMeta").textContent = `${formatInteger(projectedTotalHr(data, park))} total ${hrNoun(data).toLowerCase()}, ${formatInteger(park.translated_hr)} ${sourceHomeNoun(data)}`;
+  $("#selectedParkMeta").textContent = `${formatInteger(projectedTotalHr(data, park))} total ${hrNoun(data)}, ${formatInteger(park.translated_hr)} ${sourceHomeNoun(data)}`;
   const selectedChange = $("#selectedParkChange");
   const isGoodScore = isPitcherData(data) ? Number(park.parkshift_score) <= 0 : Number(park.parkshift_score) >= 0;
   selectedChange.textContent = signed(park.parkshift_score);
   selectedChange.classList.toggle("is-good", isGoodScore);
   selectedChange.classList.toggle("is-bad", !isGoodScore);
-  $("#parkVisual").innerHTML = renderParkVisualSvg(park, markers, profile);
+  $("#parkVisual").innerHTML = renderParkVisualSvg(park, markers, profile, compareProfile);
   bindBallTooltips();
+  renderSwingSummary(data, park, comparePark, markers);
+  renderNearMiss(data, park);
 }
 
-function renderParkVisualSvg(park, markers, profile) {
+function renderSwingSummary(data, park, comparePark, markers) {
+  const node = $("#swingSummary");
+  if (!node) {
+    return;
+  }
+  if (!state.showOverlay || !comparePark || !(data.home_balls || []).length) {
+    node.innerHTML = "";
+    node.hidden = true;
+    return;
+  }
+  node.hidden = false;
+  const {gained, lost} = swingCounts(markers);
+  const noun = hrNoun(data);
+  node.innerHTML = `
+    <p class="overlay-caption">Against <strong>${escapeHtml(comparePark.park_name)}</strong></p>
+    <div class="swing-row">
+      <span class="swing-chip is-gained">+${gained} ${escapeHtml(noun)}</span>
+      <span class="swing-chip is-lost">-${lost} ${escapeHtml(noun)}</span>
+      <span class="swing-note">${gained + lost} ball${gained + lost === 1 ? "" : "s"} change outcome</span>
+    </div>
+  `;
+}
+
+function renderNearMiss(data, park) {
+  const node = $("#nearMiss");
+  if (!node) {
+    return;
+  }
+  const total = Number(park.translated_hr) || 0;
+  const dependent = Number(park.park_dependent_hr) || 0;
+  const borderline = Number(park.borderline_hr) || 0;
+  const noDoubt = Math.max(0, total - dependent);
+  if (!total) {
+    node.innerHTML = '<p class="side-value">No home runs in this park.</p>';
+    return;
+  }
+  const dependentPct = Math.round((dependent / total) * 100);
+  node.innerHTML = `
+    <div class="mix-bar" role="img" aria-label="${noDoubt} of ${total} clear every park">
+      <span class="mix-fill is-no-doubt" style="width: ${100 - dependentPct}%"></span>
+      <span class="mix-fill is-dependent" style="width: ${dependentPct}%"></span>
+    </div>
+    <p class="side-value">
+      ${noDoubt} of ${total} clear all 30 parks.
+      ${borderline ? `${borderline} leave ${NO_DOUBT_PARK_COUNT > 10 ? "10 or fewer" : "few"} parks.` : ""}
+    </p>
+  `;
+}
+
+function renderParkVisualSvg(park, markers, profile, compareProfile) {
   const wall = wallPoints(profile);
   if (!wall.length) {
     return `
@@ -661,24 +801,44 @@ function renderParkVisualSvg(park, markers, profile) {
       point: ballPoint(marker, scale),
     }))
   );
-  const trailMarkup = plottedMarkers.map((item) => {
+  // Draw balls whose outcome is unchanged first, so the handful that actually
+  // flip between the two parks sit on top instead of being buried.
+  const drawOrder = {clears: 0, short: 1, lost: 2, gained: 3};
+  const orderedMarkers = [...plottedMarkers].sort((left, right) => {
+    return (drawOrder[left.marker.status] ?? 0) - (drawOrder[right.marker.status] ?? 0);
+  });
+  const trailMarkup = orderedMarkers.map((item) => {
     if (!item.point || !item.visualPoint) {
       return "";
     }
     const {marker, visualPoint} = item;
+    const status = marker.status || "clears";
     const controlX = 50 + (visualPoint.x - 50) * 0.44;
     const controlY = Math.max(9, Math.min(visualPoint.y, 88) - 18);
     const titleText = ballTooltipText(marker);
     const tooltip = escapeHtml(titleText);
-    const trail = state.showTrails
-      ? `<path class="flight-trail" data-ball-tooltip="${tooltip}" d="M${HOME_PLATE.x} ${HOME_PLATE.y} Q${controlX.toFixed(1)} ${controlY.toFixed(1)} ${visualPoint.x.toFixed(1)} ${visualPoint.y.toFixed(1)}"></path>`
+    const radius = status === "gained" || status === "lost" ? 2.1 : 1.7;
+    const trail = state.showTrails && status !== "short"
+      ? `<path class="flight-trail is-${status}" data-ball-tooltip="${tooltip}" d="M${HOME_PLATE.x} ${HOME_PLATE.y} Q${controlX.toFixed(1)} ${controlY.toFixed(1)} ${visualPoint.x.toFixed(1)} ${visualPoint.y.toFixed(1)}"></path>`
       : "";
     return `
       ${trail}
-      <circle class="flight-dot" data-ball-tooltip="${tooltip}" cx="${visualPoint.x.toFixed(1)}" cy="${visualPoint.y.toFixed(1)}" r="1.7"></circle>
+      <circle class="flight-dot is-${status}" data-ball-tooltip="${tooltip}" cx="${visualPoint.x.toFixed(1)}" cy="${visualPoint.y.toFixed(1)}" r="${radius}"></circle>
       <circle class="flight-hotspot" data-ball-tooltip="${tooltip}" cx="${visualPoint.x.toFixed(1)}" cy="${visualPoint.y.toFixed(1)}" r="4"></circle>
     `;
   }).join("");
+  const compareWall = wallPoints(compareProfile);
+  const compareWallPath = compareWall.length
+    ? compareWall
+        .map((point, index) => {
+          const svgPoint = fieldPoint(point.angle_deg, point.distance_ft, scale);
+          return `${index === 0 ? "M" : "L"}${svgPoint.x.toFixed(2)} ${svgPoint.y.toFixed(2)}`;
+        })
+        .join(" ")
+    : "";
+  const compareWallMarkup = compareWallPath
+    ? `<path class="park-wall-compare" d="${compareWallPath}"></path>`
+    : "";
   const dimensionLabels = WALL_LABEL_ANGLES.map((angle) => {
     const wallPoint = wallPointAtAngle(wall, angle);
     const svgPoint = fieldPoint(wallPoint.angle_deg, wallPoint.distance_ft - 18, scale);
@@ -691,6 +851,7 @@ function renderParkVisualSvg(park, markers, profile) {
     <svg class="park-map" viewBox="0 0 100 100" role="img" aria-label="${escapeHtml(park.park_name || "Selected park")} home run map">
       <rect class="park-sky" x="0" y="0" width="100" height="100"></rect>
       <polygon class="park-outfield" points="${outfieldPoints}"></polygon>
+      ${compareWallMarkup}
       <path class="park-wall" d="${wallPath}"></path>
       <polygon class="infield-dirt" points="50,63 65,78 50,93 35,78"></polygon>
       <polygon class="infield-grass" points="50,73 57,80 50,87 43,80"></polygon>
@@ -706,12 +867,37 @@ function renderParkVisualSvg(park, markers, profile) {
 function ballTooltipText(marker) {
   const parts = [
     marker.game_date || `Game ${marker.game_pk}`,
+    statusLabel(marker.status),
+    parkCountLabel(marker.park_count),
     marker.distance_ft ? `${marker.distance_ft} ft` : null,
     marker.exit_velocity ? `${formatNumber(marker.exit_velocity, 1)} mph EV` : null,
     marker.launch_angle ? `${marker.launch_angle} deg LA` : null,
     marker.spray_angle_deg !== null && marker.spray_angle_deg !== undefined ? `${formatNumber(marker.spray_angle_deg, 1)} deg spray` : null,
   ].filter(Boolean);
   return parts.join("\n");
+}
+
+function statusLabel(status) {
+  if (status === "gained") {
+    return "Clears here, not in the compared park";
+  }
+  if (status === "lost") {
+    return "Clears the compared park, not here";
+  }
+  if (status === "short") {
+    return "Stays in the park here";
+  }
+  return null;
+}
+
+function parkCountLabel(parkCount) {
+  if (parkCount === null || parkCount === undefined) {
+    return null;
+  }
+  if (Number(parkCount) === NO_DOUBT_PARK_COUNT) {
+    return "Out of all 30 parks";
+  }
+  return `Out of ${parkCount} of 30 parks`;
 }
 
 function bindBallTooltips() {
@@ -756,6 +942,145 @@ function positionTooltip(event) {
   const top = Math.min(window.innerHeight - height - 8, event.clientY + offset);
   tooltip.style.left = `${Math.max(8, left)}px`;
   tooltip.style.top = `${Math.max(8, top)}px`;
+}
+
+function teamFitMatchesData(report, data = state.data) {
+  if (!report || !data) {
+    return false;
+  }
+  return (
+    String(report.player_id || "") === String(data.player_id || "") &&
+    String(report.season || "") === String(data.season || "") &&
+    playerTypeValue(report.player_type) === playerTypeValue(data.player_type)
+  );
+}
+
+function syncTeamFit(data) {
+  // The club projection belongs to one player and season. Opening a saved run
+  // or switching player type must not leave the previous player's projection
+  // sitting under the new player's name.
+  if (teamFitMatchesData(state.teamFit, data)) {
+    return;
+  }
+  state.teamFit = teamFitMatchesData(data?.team_fit, data) ? data.team_fit : null;
+}
+
+function renderTeamFit() {
+  const container = $("#teamFitList");
+  if (!container) {
+    return;
+  }
+  const report = teamFitMatchesData(state.teamFit) ? state.teamFit : null;
+  const panel = container.closest(".workflow-panel");
+  if (panel) {
+    panel.classList.toggle("is-collapsed", !state.teamFitPanelOpen);
+  }
+  const toggle = $("#toggleTeamFitButton");
+  if (toggle) {
+    toggle.textContent = state.teamFitPanelOpen ? "Hide" : "Show";
+  }
+
+  const heading = $("#teamFitHeading");
+  if (heading) {
+    heading.textContent = isPitcherData() ? "Club Fit (HR Allowed)" : "Club Fit";
+  }
+
+  if (!report || !Array.isArray(report.projections) || !report.projections.length) {
+    container.innerHTML = `<div class="mini-item"><div><div class="mini-title">No club projection</div><div class="mini-meta">${
+      hasApiBase()
+        ? "Run a player to project their season onto every club."
+        : "Run a precomputed player to see club projections."
+    }</div></div></div>`;
+    return;
+  }
+
+  const pitcher = playerTypeValue(report.player_type) === "Pitcher";
+  const noun = pitcher ? "HR allowed" : "HR";
+  const limit = Number($("#teamFitLimitSelect")?.value || "8");
+  const order = $("#teamFitOrderSelect")?.value || "best";
+  const projections = [...report.projections];
+  if (order === "worst") {
+    projections.reverse();
+  }
+
+  container.innerHTML = `
+    <p class="mini-meta team-fit-basis">
+      ${formatInteger(report.actual_total_hr)} actual ${escapeHtml(noun)} on
+      ${escapeHtml(report.current_teams.join(", "))} ·
+      ${formatInteger(report.home_balls)} home and ${formatInteger(report.road_balls)} road balls
+    </p>
+    ${projections.slice(0, limit).map((projection) => {
+      const delta = Number(projection.delta_vs_actual) || 0;
+      const isGood = pitcher ? delta <= 0 : delta >= 0;
+      return `
+        <div class="mini-item team-fit-item${projection.is_current_team ? " is-current" : ""}">
+          <div>
+            <div class="mini-title">${escapeHtml(projection.team)} · ${escapeHtml(projection.park_name)}${projection.is_current_team ? ' <span class="current-tag">current</span>' : ""}</div>
+            <div class="mini-meta">${formatNumber(projection.projected_home_hr, 1)} home + ${formatNumber(projection.projected_road_hr, 1)} road</div>
+          </div>
+          <div class="team-fit-value">
+            <strong>${formatNumber(projection.projected_total_hr, 1)}</strong>
+            <span class="${isGood ? "is-good" : "is-bad"}">${signed(delta)}</span>
+          </div>
+        </div>
+      `;
+    }).join("")}
+  `;
+}
+
+function renderConfidence(data) {
+  const node = $("#helpHurtInterval");
+  if (!node) {
+    return;
+  }
+  const low = data.help_hurt_low;
+  const high = data.help_hurt_high;
+  if (low === null || low === undefined || high === null || high === undefined) {
+    node.textContent = "";
+    node.hidden = true;
+    return;
+  }
+  node.hidden = false;
+  const confidence = Math.round((Number(data.bootstrap_confidence) || 0) * 100);
+  const significant = Boolean(data.help_hurt_is_significant);
+  node.textContent = `${confidence}% CI ${signed(low)} to ${signed(high)}`;
+  node.classList.toggle("is-uncertain", !significant);
+  node.title = significant
+    ? `Resampled over ${data.home_hr_candidate_batted_balls} balls. The interval excludes zero.`
+    : `Resampled over ${data.home_hr_candidate_batted_balls} balls. The interval includes zero, so this park effect is not distinguishable from neutral.`;
+}
+
+function renderSourceNotice(data) {
+  const node = $("#sourceNotice");
+  if (!node) {
+    return;
+  }
+  if (data.source_team_inference === "leaderboard") {
+    node.hidden = false;
+    node.textContent =
+      "Source club came from the season leaderboard, which lists one club per season. A mid-season trade may not be reflected.";
+    return;
+  }
+  node.hidden = true;
+  node.textContent = "";
+}
+
+function renderCompareSelect(data, park) {
+  const select = $("#compareParkSelect");
+  if (!select) {
+    return;
+  }
+  const parks = [...(data.parks || [])]
+    .filter((item) => item.park_id !== park.park_id)
+    .sort((left, right) => String(left.park_name).localeCompare(String(right.park_name)));
+  const current = comparisonParkId(data, park);
+  select.innerHTML = parks
+    .map(
+      (item) =>
+        `<option value="${escapeHtml(item.park_id)}"${item.park_id === current ? " selected" : ""}>${escapeHtml(item.park_name)}</option>`
+    )
+    .join("");
+  select.disabled = !parks.length || !state.showOverlay;
 }
 
 function renderPanelStates() {
@@ -909,11 +1234,12 @@ function identityRunSpec(data) {
 }
 
 function hasCoordinateBackedTrails(data) {
-  return (data.parks || []).some((park) => {
-    return (park.home_runs || []).some((marker) => {
-      return marker.spray_angle_deg !== null && marker.spray_angle_deg !== undefined;
-    });
-  });
+  const hasSprayAngle = (ball) =>
+    ball.spray_angle_deg !== null && ball.spray_angle_deg !== undefined;
+  if (Array.isArray(data.home_balls) && data.home_balls.length) {
+    return data.home_balls.some(hasSprayAngle);
+  }
+  return (data.parks || []).some((park) => (park.home_runs || []).some(hasSprayAngle));
 }
 
 async function hydrateCurrentRunTrails(reason = "Loading ball trails") {
@@ -933,17 +1259,50 @@ async function hydrateCurrentRunTrails(reason = "Loading ball trails") {
 }
 
 async function runApi() {
-  if (!requireApiBase("Identity runs")) {
+  if (!requireDataSource("Identity runs")) {
     return;
   }
   setBusy(true, "Loading identity data");
   setError("");
-  const payload = await fetchIdentity(currentRunSpec());
+  const spec = currentRunSpec();
+  const useStatic = !hasApiBase();
+  const payload = useStatic ? await fetchStaticIdentity(spec) : await fetchIdentity(spec);
   state.data = payload;
   state.selectedParkId = "";
+  state.comparePark = "";
+  state.teamFit = payload.team_fit || null;
   render(payload);
   saveHistory(payload);
-  setStatus("API result loaded");
+  setStatus(useStatic ? "Precomputed report loaded" : "API result loaded");
+  if (!useStatic) {
+    loadTeamFit(spec);
+  }
+}
+
+async function loadTeamFit(spec) {
+  if (!hasApiBase() || !spec.playerId) {
+    return;
+  }
+  try {
+    const params = new URLSearchParams({
+      player_id: spec.playerId,
+      year: spec.season,
+      cat: spec.cat || DEFAULT_CAT,
+      player_type: spec.playerType || selectedPlayerType(),
+    });
+    const response = await fetch(`${apiBase()}/team-fit?${params.toString()}`);
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.detail || payload.error || `API returned ${response.status}`);
+    }
+    if (String(payload.player_id || "") !== String(spec.playerId)) {
+      return;
+    }
+    state.teamFit = payload;
+    renderTeamFit();
+  } catch {
+    // Team fit is an extra view. A failure there must not disturb the report.
+  }
 }
 
 async function handleRun() {
@@ -971,6 +1330,14 @@ function hasApiBase() {
   return Boolean(apiBase());
 }
 
+function hasStaticData() {
+  return Boolean(state.staticIndex?.players?.length);
+}
+
+function hasDataSource() {
+  return hasApiBase() || hasStaticData();
+}
+
 function requireApiBase(action) {
   if (hasApiBase()) {
     return true;
@@ -980,6 +1347,126 @@ function requireApiBase(action) {
   return false;
 }
 
+function requireDataSource(action) {
+  if (hasDataSource()) {
+    return true;
+  }
+  setError(`${action} needs a ParkShift API or a precomputed data set. Run the local app, or open this page with ?api_base=https://your-api-host.`);
+  setStatus("No data source", true);
+  return false;
+}
+
+// -- Static data set ---------------------------------------------------------
+// The published site is a folder of files with no backend behind it. When the
+// build script has written web/data/, the page reads precomputed reports from
+// there so it answers real questions instead of only showing the bundled demo.
+
+async function loadStaticIndex() {
+  try {
+    const response = await fetch(STATIC_INDEX_URL, {cache: "no-cache"});
+    if (!response.ok) {
+      return;
+    }
+    const payload = await response.json();
+    if (!Array.isArray(payload?.players) || !payload.players.length) {
+      return;
+    }
+    state.staticIndex = payload;
+    renderStaticSeasons();
+    if (!hasApiBase()) {
+      setStatus(`${payload.players.length} precomputed reports loaded`);
+    }
+  } catch {
+    // No precomputed data set. The page still works against a live API.
+  }
+}
+
+function staticEntryKey(spec) {
+  const playerType = playerTypeValue(spec.playerType || selectedPlayerType()).toLowerCase();
+  return `${spec.playerId}_${spec.season}_${spec.cat || DEFAULT_CAT}_${playerType}`;
+}
+
+function staticPlayers() {
+  return state.staticIndex?.players || [];
+}
+
+function findStaticEntry(spec) {
+  const key = staticEntryKey(spec);
+  return staticPlayers().find((entry) => entry.key === key) || null;
+}
+
+function searchStaticPlayers(query, season) {
+  const normalized = normalizeName(query);
+  const playerType = selectedPlayerType();
+  const cat = selectedCat();
+  return staticPlayers()
+    .filter((entry) => {
+      if (playerTypeValue(entry.player_type) !== playerType) {
+        return false;
+      }
+      if (String(entry.season) !== String(season)) {
+        return false;
+      }
+      if (entry.cat !== cat) {
+        return false;
+      }
+      return normalizeName(entry.player).includes(normalized);
+    })
+    .slice(0, 8)
+    .map((entry) => ({
+      player_id: entry.player_id,
+      player: entry.player,
+      team_abbrev: entry.team_abbrev,
+      hr_total: entry.hr_total,
+    }));
+}
+
+function normalizeName(value) {
+  const text = String(value || "")
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "");
+  const parts = text.includes(",")
+    ? text.split(",").map((part) => part.trim()).reverse().join(" ")
+    : text;
+  return parts.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+async function fetchStaticIdentity(spec) {
+  const entry = findStaticEntry(spec);
+  if (!entry) {
+    throw new Error(
+      `No precomputed report for that player, season, and mode. The published data set covers ${describeStaticCoverage()}.`
+    );
+  }
+  const response = await fetch(`${STATIC_DATA_DIR}/${entry.key}.json`, {cache: "no-cache"});
+  if (!response.ok) {
+    throw new Error(`Precomputed report ${entry.key} is missing from the data set.`);
+  }
+  return response.json();
+}
+
+function describeStaticCoverage() {
+  const index = state.staticIndex;
+  if (!index?.players?.length) {
+    return "no precomputed players";
+  }
+  const seasons = (index.seasons || []).join(", ");
+  const batters = index.players.filter((entry) => playerTypeValue(entry.player_type) === "Batter").length;
+  const pitchers = index.players.length - batters;
+  return `${batters} batters and ${pitchers} pitchers for ${seasons}`;
+}
+
+function renderStaticSeasons() {
+  const seasons = state.staticIndex?.seasons || [];
+  if (!seasons.length || hasApiBase()) {
+    return;
+  }
+  const seasonInput = $("#seasonInput");
+  if (seasonInput && !seasons.includes(Number(seasonInput.value))) {
+    seasonInput.value = String(seasons[0]);
+  }
+}
+
 async function handleSearch() {
   const query = $("#playerSearchInput").value.trim();
   const season = validSeason();
@@ -987,20 +1474,29 @@ async function handleSearch() {
     setError("Enter a player name to search.");
     return;
   }
-  if (!requireApiBase("Player search")) {
+  if (!requireDataSource("Player search")) {
     return;
   }
   try {
     setBusy(true, "Searching players");
     setError("");
-    const params = new URLSearchParams({query, year: season || "2024", limit: "8", cat: selectedCat(), player_type: selectedPlayerType()});
-    const response = await fetch(`${apiBase()}/players?${params.toString()}`);
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(payload.detail || payload.error || `API returned ${response.status}`);
+    let players;
+    if (hasApiBase()) {
+      const params = new URLSearchParams({query, year: season || "2024", limit: "8", cat: selectedCat(), player_type: selectedPlayerType()});
+      const response = await fetch(`${apiBase()}/players?${params.toString()}`);
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload.detail || payload.error || `API returned ${response.status}`);
+      }
+      players = payload.players || [];
+    } else {
+      players = searchStaticPlayers(query, season || "2024");
+      if (!players.length) {
+        setError(`No precomputed player matches "${query}". This data set covers ${describeStaticCoverage()}.`);
+      }
     }
-    renderPlayerResults(payload.players || []);
-    setStatus(`${(payload.players || []).length} player result${(payload.players || []).length === 1 ? "" : "s"}`);
+    renderPlayerResults(players);
+    setStatus(`${players.length} player result${players.length === 1 ? "" : "s"}`);
   } catch (error) {
     const message = displayErrorMessage(error.message || "Player search failed");
     setStatus("Search failed", true);
@@ -1073,7 +1569,31 @@ function loadHistory() {
 }
 
 function compactIdentityForStorage(data) {
-  return data;
+  // Every ball is repeated once per park it clears in parks[].home_runs, so a
+  // full payload runs a few hundred kilobytes and a handful of saved runs can
+  // blow the localStorage quota. `home_balls` holds the same information once
+  // per ball, and the map rebuilds the per-park view from it, so drop the
+  // duplicates before saving.
+  if (!Array.isArray(data?.home_balls) || !data.home_balls.length) {
+    return data;
+  }
+  const stripped = {...data};
+  stripped.parks = (data.parks || []).map((park) => {
+    const {home_runs: _omitted, ...rest} = park;
+    return rest;
+  });
+  if (data.source_park_result) {
+    const {home_runs: _dropped, ...rest} = data.source_park_result;
+    stripped.source_park_result = rest;
+  }
+  if (Array.isArray(data.source_park_results)) {
+    stripped.source_park_results = data.source_park_results.map((park) => {
+      const {home_runs: _dropped, ...rest} = park;
+      return rest;
+    });
+  }
+  stripped.home_runs_omitted = true;
+  return stripped;
 }
 
 function persistHistory() {
@@ -1144,6 +1664,9 @@ function renderHistory() {
       render(entry.data);
       setStatus("Saved run loaded");
       await hydrateCurrentRunTrails("Loading saved run ball trails");
+      // The club projection is not stored with the run, so fetch it for the
+      // player being opened rather than leaving the panel blank.
+      loadTeamFit(identityRunSpec(state.data));
     });
   });
 }
@@ -1322,15 +1845,14 @@ async function handleLoadLeaders() {
 }
 
 async function loadParkProfiles() {
-  if (!hasApiBase()) {
-    state.parkProfiles = {};
-    return;
-  }
+  // Wall contours drive the ball map, so the static site needs them too. The
+  // build script writes the same payload the API serves at /parks.
+  const url = hasApiBase() ? `${apiBase()}/parks` : `${STATIC_DATA_DIR}/parks.json`;
   try {
-    const response = await fetch(`${apiBase()}/parks`);
+    const response = await fetch(url, {cache: "no-cache"});
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(payload.detail || payload.error || `API returned ${response.status}`);
+      throw new Error(payload.detail || payload.error || `Request returned ${response.status}`);
     }
     state.parkProfiles = payload.parks || {};
     render(state.data);
@@ -1639,6 +2161,21 @@ function bindEvents() {
     state.showTrails = !state.showTrails;
     render(state.data);
   });
+  $("#toggleOverlayButton")?.addEventListener("click", () => {
+    state.showOverlay = !state.showOverlay;
+    render(state.data);
+    setStatus(state.showOverlay ? "Park comparison on" : "Park comparison off");
+  });
+  $("#compareParkSelect")?.addEventListener("change", (event) => {
+    state.comparePark = event.target.value;
+    render(state.data);
+  });
+  $("#toggleTeamFitButton")?.addEventListener("click", () => {
+    state.teamFitPanelOpen = !state.teamFitPanelOpen;
+    renderTeamFit();
+  });
+  $("#teamFitOrderSelect")?.addEventListener("change", renderTeamFit);
+  $("#teamFitLimitSelect")?.addEventListener("change", renderTeamFit);
   $("#clearHistoryButton").addEventListener("click", () => {
     state.history = [];
     state.compareKeys = new Set();
@@ -1687,8 +2224,13 @@ function applyInitialUrlParams() {
   $("#seasonInput").max = String(MAX_TRANSLATION_YEAR);
   if (params.has("api_base")) {
     $("#apiBaseInput").value = params.get("api_base");
+    state.apiBaseWasGuessed = false;
   } else if (isLocalBackendOrigin()) {
+    // A localhost origin usually means `parkshift app`, but it can just as
+    // easily be a plain static server previewing the published build. Treat
+    // this as a guess and confirm it before relying on it.
     $("#apiBaseInput").value = window.location.origin;
+    state.apiBaseWasGuessed = true;
   }
   if (params.has("player_id")) {
     $("#playerIdInput").value = params.get("player_id");
@@ -1716,6 +2258,45 @@ function shouldDefaultToApiMode() {
   return hasApiBase();
 }
 
+async function verifyGuessedApiBase() {
+  // Only a guessed base needs checking. An explicit ?api_base is the caller's
+  // decision, and its failures should surface as errors rather than be
+  // silently swapped for stale precomputed data.
+  if (!state.apiBaseWasGuessed || !hasApiBase()) {
+    return;
+  }
+  try {
+    const response = await fetch(`${apiBase()}/parks`, {cache: "no-cache"});
+    if (!response.ok) {
+      throw new Error(String(response.status));
+    }
+    const payload = await response.json();
+    if (payload && typeof payload === "object" && payload.parks) {
+      return;
+    }
+    throw new Error("unexpected /parks payload");
+  } catch {
+    $("#apiBaseInput").value = "";
+    state.apiBaseWasGuessed = false;
+    setMode("demo");
+  }
+}
+
+async function bootstrapDataSource() {
+  await verifyGuessedApiBase();
+  await loadParkProfiles();
+  if (!hasApiBase()) {
+    // A live API answers every question the precomputed set does and more, so
+    // only reach for the static files when there is no API behind the page.
+    await loadStaticIndex();
+  }
+  if (!hasApiBase() && hasStaticData()) {
+    setStatus(`Precomputed data set: ${describeStaticCoverage()}`);
+  } else if (!hasDataSource()) {
+    setStatus("Demo data loaded");
+  }
+}
+
 function isLocalBackendOrigin() {
   if (!window.location.protocol.startsWith("http")) {
     return false;
@@ -1723,6 +2304,46 @@ function isLocalBackendOrigin() {
   return ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
 }
 
+const THEME_KEY = "parkshift.theme.v1";
+
+function storedTheme() {
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    return stored === "light" || stored === "dark" ? stored : "";
+  } catch {
+    return "";
+  }
+}
+
+function applyTheme(theme) {
+  const nextTheme = theme === "dark" ? "dark" : "light";
+  document.documentElement.dataset.theme = nextTheme;
+  const button = $("#themeToggle");
+  if (button) {
+    button.setAttribute("aria-label", nextTheme === "dark" ? "Switch to light theme" : "Switch to dark theme");
+  }
+  return nextTheme;
+}
+
+function initTheme() {
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+  let theme = applyTheme(storedTheme() || (systemDark.matches ? "dark" : "light"));
+  systemDark.addEventListener("change", (event) => {
+    if (!storedTheme()) {
+      theme = applyTheme(event.matches ? "dark" : "light");
+    }
+  });
+  $("#themeToggle")?.addEventListener("click", () => {
+    theme = applyTheme(theme === "dark" ? "light" : "dark");
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // Theme choice is best effort, so ignore storage failures.
+    }
+  });
+}
+
+initTheme();
 applyInitialUrlParams();
 populateTargetParkSelect();
 bindEvents();
@@ -1733,7 +2354,7 @@ if (shouldDefaultToApiMode()) {
 }
 setView("full");
 render(state.data);
-loadParkProfiles();
+bootstrapDataSource();
 renderQueue();
 renderHistory();
 renderSavedLeaderboard();

@@ -17,6 +17,10 @@ PARK_RESULT_CONTRACT_KEYS = [
     "translated_hr",
     "projected_total_hr",
     "parkshift_score",
+    "park_dependent_hr",
+    "borderline_hr",
+    "translated_hr_low",
+    "translated_hr_high",
     "home_runs",
 ]
 
@@ -52,6 +56,19 @@ IDENTITY_CONTRACT_KEYS = [
     "source_park_result",
     "source_park_results",
     "parks",
+    "park_order",
+    "home_balls",
+    "no_doubt_hr",
+    "park_dependent_hr",
+    "dead_balls",
+    "source_team_inference",
+    "help_hurt_low",
+    "help_hurt_high",
+    "source_park_hr_low",
+    "source_park_hr_high",
+    "help_hurt_is_significant",
+    "bootstrap_resamples",
+    "bootstrap_confidence",
 ]
 
 HELP_HURT_VIEW_CONTRACT_KEYS = [
@@ -75,6 +92,13 @@ HELP_HURT_VIEW_CONTRACT_KEYS = [
     "park_average_hr",
     "help_hurt",
     "help_hurt_label",
+    "help_hurt_low",
+    "help_hurt_high",
+    "help_hurt_is_significant",
+    "bootstrap_resamples",
+    "bootstrap_confidence",
+    "no_doubt_hr",
+    "park_dependent_hr",
 ]
 
 PARKSHIFT_SCORE_VIEW_CONTRACT_KEYS = [
@@ -217,6 +241,10 @@ def test_home_park_identity_to_dict_exports_public_contract() -> None:
         "translated_hr": identity.parks[0].translated_hr,
         "projected_total_hr": identity.parks[0].projected_total_hr,
         "parkshift_score": identity.parks[0].parkshift_score,
+        "park_dependent_hr": identity.parks[0].park_dependent_hr,
+        "borderline_hr": identity.parks[0].borderline_hr,
+        "translated_hr_low": identity.parks[0].translated_hr_low,
+        "translated_hr_high": identity.parks[0].translated_hr_high,
         "home_runs": [marker.to_dict() for marker in identity.parks[0].home_runs],
     }
     assert data["parks"][0]["home_runs"][0] == {
@@ -227,6 +255,9 @@ def test_home_park_identity_to_dict_exports_public_contract() -> None:
         "launch_angle": None,
         "exit_velocity": None,
         "spray_angle_deg": None,
+        "park_count": 2,
+        "is_no_doubt": False,
+        "is_borderline": True,
     }
 
 
@@ -266,6 +297,13 @@ def test_home_park_identity_help_hurt_view_exports_product_view() -> None:
         "park_average_hr": identity.park_average_hr,
         "help_hurt": identity.help_hurt,
         "help_hurt_label": "Neutral",
+        "help_hurt_low": identity.help_hurt_low,
+        "help_hurt_high": identity.help_hurt_high,
+        "help_hurt_is_significant": identity.help_hurt_is_significant,
+        "bootstrap_resamples": identity.bootstrap_resamples,
+        "bootstrap_confidence": identity.bootstrap_confidence,
+        "no_doubt_hr": identity.no_doubt_hr,
+        "park_dependent_hr": identity.park_dependent_hr,
     }
 
 
@@ -326,6 +364,10 @@ def test_home_park_identity_to_dataframe_exports_park_table() -> None:
         "translated_hr",
         "projected_total_hr",
         "parkshift_score",
+        "park_dependent_hr",
+        "borderline_hr",
+        "translated_hr_low",
+        "translated_hr_high",
         "is_source_park",
         "park_average_hr",
         "season_hr_total",

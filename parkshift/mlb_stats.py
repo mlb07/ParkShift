@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from urllib.parse import urlencode
 
-from parkshift.cache import default_cache_dir, load_or_fetch_json
+from parkshift.cache import default_cache_dir, load_or_fetch_json, season_cache_max_age
 from parkshift.savant_hr import fetch_text
 
 
@@ -75,6 +75,7 @@ def get_hitting_stats(
             year=year, limit=limit, timeout=timeout, player_pool=pool
         ),
         use_cache=use_cache,
+        max_age_seconds=season_cache_max_age(year),
     )
 
 
@@ -94,6 +95,7 @@ def get_pitching_stats(
             year=year, limit=limit, timeout=timeout, player_pool=pool
         ),
         use_cache=use_cache,
+        max_age_seconds=season_cache_max_age(year),
     )
 
 

@@ -46,8 +46,94 @@ Then open:
 http://127.0.0.1:8000
 ```
 
+Pitcher mode is validated to the same standard as batters: over the top 25
+qualified 2024 pitchers, each source park reconstructs the pitcher's real home
+HR allowed exactly (318 of 318, MAE 0.00). Every comparison inverts for
+pitchers, so the best-fit park is the one that yields the fewest home runs.
+
 The browser app supports batters and pitchers, qualified high/low leaderboards,
 batch queues, recent runs, and park-by-park translated home run views.
+
+## Club Fit
+
+Home-Park Identity only re-scores a player's home batted balls. Changing clubs
+also changes the road slate, so `team-fit` projects the whole season: 81 home
+games in the destination park, plus that club's real road schedule.
+
+```bash
+parkshift team-fit --player-id 592450 --year 2024
+parkshift team-fit --player "Rodón, Carlos" --year 2024 --player-type Pitcher
+parkshift team-fit --player-id 592450 --year 2024 --teams BOS LAD SD --format json
+```
+
+Home balls are re-scored directly against the destination park. Road balls are
+weighted by how often that club visits each venue, so road totals are
+expectations and come back fractional. For a player's actual club the home
+projection reproduces his real home HR exactly, which is the check that keeps
+the model honest.
+
+## Confidence Intervals
+
+A park change built on roughly 40 batted balls is not a precise number. Reports
+carry a bootstrap interval alongside the point estimate:
+
+```text
+Park Change: +6.9 HR (Strong Help)
+  90% interval: +3.2 to +10.8 HR (2000 resamples over 39 balls)
+Ball mix: 11 clear all 30 parks, 28 park-dependent, 0 clear none
+```
+
+When the interval includes zero, the park effect is not distinguishable from
+neutral, and both the CLI and the browser app say so. Intervals are seeded, so
+the same input always produces the same interval.
+
+## Offline Snapshots
+
+The Savant Home Run Tracker detail endpoint is undocumented and unversioned. A
+snapshot pins a season's leaderboard, schedule, and per-player detail rows to
+disk so runs stay reproducible if upstream changes:
+
+```bash
+parkshift snapshot --year 2024 --output-dir snapshots/2024 --top 50
+```
+
+```python
+from parkshift.snapshot import load_snapshot, identity_from_snapshot
+
+snapshot = load_snapshot("snapshots/2024")
+identity = identity_from_snapshot(snapshot, player_id=592450)
+```
+
+Requests to Savant are spaced out and retried with exponential backoff. Tune
+with `PARKSHIFT_MIN_REQUEST_INTERVAL` (seconds, default 1.0) and
+`PARKSHIFT_MAX_RETRIES` (default 4).
+
+## Cache Freshness
+
+A finished season is immutable, so its data is cached permanently. A season
+still being played is not: totals, schedules, and per-ball rows change daily, so
+cached data for the current season expires after 6 hours and is refetched. Set
+`PARKSHIFT_LIVE_CACHE_TTL` (seconds) to change that, or `0` to always refetch.
+
+If the upstream endpoint is unreachable, an expired entry is served rather than
+failing the request, so the app degrades to stale numbers instead of an error.
+
+## Publishing The Static Site
+
+`web/` deploys to GitHub Pages as plain files. Precompute reports so the
+published page answers real questions instead of only showing the demo:
+
+```bash
+python scripts/build_static_site_data.py --year 2024 --top 60
+python scripts/build_static_site_data.py --year 2024 --top 40 --player-type Pitcher
+python scripts/build_static_site_data.py --snapshot snapshots/2024
+```
+
+This writes `web/data/`: one JSON file per player and season, an index the page
+loads at startup, and the park wall profiles the ball map needs. With those
+files present the site runs player search, park translation, the club-fit
+projection, and the ball map with no backend at all. Commit `web/data/` so
+Pages serves it.
 
 ## Known Limitations
 
@@ -56,7 +142,8 @@ batch queues, recent runs, and park-by-park translated home run views.
 - Savant Home Run Tracker detail availability varies by season, player type,
   and category.
 - ParkShift currently supports seasons from 2016 through the current year.
-- Pitcher mode translates home runs allowed, but it is still experimental.
+- Club-fit road totals are expectations over a club's road slate, not a
+  simulation of which specific ball would have landed in which road park.
 - Weather, wind, roof state, game-time temperature, and defense/context effects
   are not fully modeled.
 

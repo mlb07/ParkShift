@@ -5,7 +5,12 @@ import json
 from datetime import date
 from pathlib import Path
 
-from parkshift.cache import default_cache_dir, write_json
+from parkshift.cache import (
+    default_cache_dir,
+    is_cache_fresh,
+    season_cache_max_age,
+    write_json,
+)
 from parkshift.cli import identity_view_data
 from parkshift.identity import IdentityError, get_home_park_identity
 from parkshift.mlb_stats import (
@@ -20,6 +25,7 @@ from parkshift.savant_hr import (
     get_leaderboard,
     search_player_rows,
 )
+from parkshift.teamfit import TeamFitError, get_team_fit
 
 
 WEB_DIR = Path(__file__).resolve().parents[1] / "web"
@@ -27,8 +33,116 @@ DEFAULT_CAT = "adj_xhr"
 MIN_TRANSLATION_YEAR = 2016
 MAX_TRANSLATION_YEAR = date.today().year
 _IDENTITY_RESPONSE_CACHE: dict[tuple, dict] = {}
-IDENTITY_RESPONSE_CACHE_VERSION = "identity_response_v8"
+IDENTITY_RESPONSE_CACHE_VERSION = "identity_response_v9"
 _LAST_IDENTITY_CACHE_STATUS = "unknown"
+_TEAM_FIT_RESPONSE_CACHE: dict[tuple, dict] = {}
+TEAM_FIT_RESPONSE_CACHE_VERSION = "team_fit_response_v1"
+
+
+def team_fit_payload(
+    *,
+    year: int,
+    player: str | None = None,
+    player_id: int | str | None = None,
+    source_team: str | None = None,
+    source_teams: tuple[str, ...] | None = None,
+    cat: str = DEFAULT_CAT,
+    player_type: str = "Batter",
+    game_types: tuple[str, ...] = ("R",),
+    use_cache: bool = True,
+) -> dict:
+    validate_year(year)
+    report = get_team_fit(
+        player=player,
+        player_id=player_id,
+        year=year,
+        source_team=source_team,
+        source_teams=source_teams,
+        cat=cat,
+        player_type=player_type,
+        game_types=game_types,
+        use_cache=use_cache,
+    )
+    return report.to_dict()
+
+
+def team_fit_cache_key(
+    *,
+    year: int,
+    player: str | None = None,
+    player_id: int | str | None = None,
+    source_team: str | None = None,
+    source_teams: tuple[str, ...] | None = None,
+    cat: str = DEFAULT_CAT,
+    player_type: str = "Batter",
+    game_types: tuple[str, ...] = ("R",),
+) -> tuple:
+    return (
+        str(player or ""),
+        str(player_id or ""),
+        int(year),
+        str(source_team or ""),
+        tuple(source_teams or ()),
+        cat,
+        player_type_value(player_type),
+        tuple(game_types),
+    )
+
+
+def cached_team_fit_payload(
+    *,
+    year: int,
+    player: str | None = None,
+    player_id: int | str | None = None,
+    source_team: str | None = None,
+    source_teams: tuple[str, ...] | None = None,
+    cat: str = DEFAULT_CAT,
+    player_type: str = "Batter",
+    game_types: tuple[str, ...] = ("R",),
+    use_cache: bool = True,
+) -> dict:
+    key = team_fit_cache_key(
+        year=year,
+        player=player,
+        player_id=player_id,
+        source_team=source_team,
+        source_teams=source_teams,
+        cat=cat,
+        player_type=player_type,
+        game_types=game_types,
+    )
+    max_age = season_cache_max_age(year)
+    if use_cache and key in _TEAM_FIT_RESPONSE_CACHE and max_age is None:
+        return _TEAM_FIT_RESPONSE_CACHE[key]
+    disk_cache_path = team_fit_response_cache_path(key)
+    if use_cache and is_cache_fresh(disk_cache_path, max_age):
+        payload = json.loads(disk_cache_path.read_text())
+        _TEAM_FIT_RESPONSE_CACHE[key] = payload
+        return payload
+    payload = team_fit_payload(
+        year=year,
+        player=player,
+        player_id=player_id,
+        source_team=source_team,
+        source_teams=source_teams,
+        cat=cat,
+        player_type=player_type,
+        game_types=game_types,
+        use_cache=use_cache,
+    )
+    if use_cache:
+        _TEAM_FIT_RESPONSE_CACHE[key] = payload
+        write_json(disk_cache_path, payload)
+    return payload
+
+
+def team_fit_response_cache_path(key: tuple) -> Path:
+    digest = hashlib.sha256(
+        json.dumps(key, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return (
+        default_cache_dir() / "api" / f"{TEAM_FIT_RESPONSE_CACHE_VERSION}_{digest}.json"
+    )
 
 
 def identity_payload(
@@ -260,11 +374,14 @@ def cached_identity_payload(
         game_types=game_types,
         view=view,
     )
-    if use_cache and key in _IDENTITY_RESPONSE_CACHE:
+    # A report for a season still being played goes stale as games are played,
+    # so the derived response must expire on the same clock as its inputs.
+    max_age = season_cache_max_age(year)
+    if use_cache and key in _IDENTITY_RESPONSE_CACHE and max_age is None:
         _LAST_IDENTITY_CACHE_STATUS = "memory"
         return _IDENTITY_RESPONSE_CACHE[key]
     disk_cache_path = identity_response_cache_path(key)
-    if use_cache and disk_cache_path.exists():
+    if use_cache and is_cache_fresh(disk_cache_path, max_age):
         payload = json.loads(disk_cache_path.read_text())
         _IDENTITY_RESPONSE_CACHE[key] = payload
         _LAST_IDENTITY_CACHE_STATUS = "disk"
@@ -332,6 +449,14 @@ def create_app():
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():
         return Response(status_code=204)
+
+    # Serve the precomputed data set when it exists, so `parkshift app` can also
+    # preview exactly what GitHub Pages will publish.
+    data_dir = WEB_DIR / "data"
+    if data_dir.is_dir():
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/data", StaticFiles(directory=data_dir), name="static-data")
 
     @app.exception_handler(IdentityError)
     def identity_error_handler(request, exc):
@@ -433,6 +558,38 @@ def create_app():
     @app.get("/parks")
     def parks_endpoint() -> dict:
         return parks_payload()
+
+    @app.exception_handler(TeamFitError)
+    def team_fit_error_handler(request, exc):
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+
+    @app.get("/team-fit")
+    def team_fit_endpoint(
+        year: int,
+        player: str | None = None,
+        player_id: str | None = None,
+        source_team: str | None = None,
+        source_teams: list[str] | None = Query(default=None),
+        cat: str = DEFAULT_CAT,
+        player_type: str = "Batter",
+        game_types: list[str] = Query(default=["R"]),
+        no_cache: bool = False,
+    ) -> dict:
+        if not player and not player_id:
+            raise HTTPException(
+                status_code=400, detail="player or player_id is required"
+            )
+        return cached_team_fit_payload(
+            year=year,
+            player=player,
+            player_id=player_id,
+            source_team=source_team,
+            source_teams=tuple(source_teams) if source_teams else None,
+            cat=cat,
+            player_type=player_type,
+            game_types=tuple(game_types),
+            use_cache=not no_cache,
+        )
 
     @app.get("/identity/help-hurt")
     def help_hurt_endpoint(

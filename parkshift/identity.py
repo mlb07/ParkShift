@@ -14,6 +14,7 @@ from parkshift.savant_hr import (
 )
 from parkshift.schedule import GameContext, game_context_by_pk, get_schedule
 from parkshift.statsapi import get_play_metadata_by_id
+from parkshift.uncertainty import DEFAULT_RESAMPLES, bootstrap_park_totals
 
 
 PARK_ID_TO_SAVANT_CODE = {park_id: code for code, park_id in SAVANT_PARK_CODES.items()}
@@ -49,6 +50,10 @@ class SourceTeamInferenceError(IdentityError):
     pass
 
 
+NO_DOUBT_PARK_COUNT = 30
+BORDERLINE_PARK_COUNT = 10
+
+
 @dataclass(frozen=True)
 class ParkShiftHomeRunMarker:
     play_id: str | None
@@ -64,12 +69,81 @@ class ParkShiftHomeRunMarker:
     coord_x: float | None
     coord_y: float | None
     coordinate_source: str | None
+    park_count: int | None = None
+
+    @property
+    def is_no_doubt(self) -> bool:
+        return self.park_count == NO_DOUBT_PARK_COUNT
+
+    @property
+    def is_borderline(self) -> bool:
+        return (
+            self.park_count is not None
+            and 0 < self.park_count <= BORDERLINE_PARK_COUNT
+        )
 
     def to_dict(self) -> dict:
         return {
             "play_id": self.play_id,
             "game_pk": self.game_pk,
             "game_date": self.game_date,
+            "distance_ft": self.distance_ft,
+            "launch_angle": self.launch_angle,
+            "exit_velocity": self.exit_velocity,
+            "spray_angle_deg": self.spray_angle_deg,
+            "park_count": self.park_count,
+            "is_no_doubt": self.is_no_doubt,
+            "is_borderline": self.is_borderline,
+        }
+
+
+@dataclass(frozen=True)
+class ParkShiftBall:
+    """One home HR-candidate batted ball with its 30-park outcome.
+
+    `park_flags` is a fixed-length string of "1"/"0" aligned to the identity's
+    `park_order`, which keeps the payload small enough to send every ball to the
+    browser. The frontend needs the balls that *fail* in a park just as much as
+    the ones that clear, so it can show which balls a park change actually
+    turns over.
+    """
+
+    play_id: str | None
+    game_pk: str
+    game_date: str | None
+    result: str | None
+    source_park_id: str
+    park_flags: str
+    park_count: int
+    distance_ft: int | None
+    launch_angle: int | None
+    exit_velocity: float | None
+    spray_angle_deg: float | None
+
+    @property
+    def is_home_run(self) -> bool:
+        return self.result == "home_run"
+
+    @property
+    def is_no_doubt(self) -> bool:
+        return self.park_count == NO_DOUBT_PARK_COUNT
+
+    @property
+    def is_park_dependent(self) -> bool:
+        return 0 < self.park_count < NO_DOUBT_PARK_COUNT
+
+    def clears(self, park_index: int) -> bool:
+        return 0 <= park_index < len(self.park_flags) and self.park_flags[park_index] == "1"
+
+    def to_dict(self) -> dict:
+        return {
+            "play_id": self.play_id,
+            "game_pk": self.game_pk,
+            "game_date": self.game_date,
+            "result": self.result,
+            "source_park_id": self.source_park_id,
+            "park_flags": self.park_flags,
+            "park_count": self.park_count,
             "distance_ft": self.distance_ft,
             "launch_angle": self.launch_angle,
             "exit_velocity": self.exit_velocity,
@@ -87,6 +161,10 @@ class ParkShiftParkResult:
     projected_total_hr: int | None
     parkshift_score: float
     home_runs: tuple[ParkShiftHomeRunMarker, ...] = ()
+    park_dependent_hr: int = 0
+    borderline_hr: int = 0
+    translated_hr_low: float | None = None
+    translated_hr_high: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -97,6 +175,10 @@ class ParkShiftParkResult:
             "translated_hr": self.translated_hr,
             "projected_total_hr": self.projected_total_hr,
             "parkshift_score": self.parkshift_score,
+            "park_dependent_hr": self.park_dependent_hr,
+            "borderline_hr": self.borderline_hr,
+            "translated_hr_low": self.translated_hr_low,
+            "translated_hr_high": self.translated_hr_high,
             "home_runs": [marker.to_dict() for marker in self.home_runs],
         }
 
@@ -131,10 +213,62 @@ class HomeParkIdentity:
     skipped_game_type_pks: tuple[str, ...]
     skipped_neutral_or_alt_site_pks: tuple[str, ...]
     parks: tuple[ParkShiftParkResult, ...]
+    park_order: tuple[str, ...] = ()
+    home_balls: tuple[ParkShiftBall, ...] = ()
+    no_doubt_hr: int = 0
+    park_dependent_hr: int = 0
+    dead_balls: int = 0
+    source_team_inference: str = "explicit"
+    help_hurt_low: float | None = None
+    help_hurt_high: float | None = None
+    source_park_hr_low: float | None = None
+    source_park_hr_high: float | None = None
+    bootstrap_resamples: int = 0
+    bootstrap_confidence: float = 0.0
 
     @property
     def home_hr_candidate_batted_balls(self) -> int:
         return self.home_relevant_batted_balls
+
+    @property
+    def has_interval(self) -> bool:
+        return self.help_hurt_low is not None and self.help_hurt_high is not None
+
+    @property
+    def help_hurt_is_significant(self) -> bool:
+        """True when the park change interval excludes zero.
+
+        A park change whose interval straddles zero is not distinguishable from
+        a neutral park given how few balls the estimate rests on.
+        """
+        if not self.has_interval:
+            return False
+        return self.help_hurt_low > 0.0 or self.help_hurt_high < 0.0
+
+    def park_index(self, park_id: str) -> int:
+        try:
+            return self.park_order.index(park_id)
+        except ValueError:
+            return -1
+
+    def balls_clearing(self, park_id: str) -> tuple[ParkShiftBall, ...]:
+        index = self.park_index(park_id)
+        if index < 0:
+            return ()
+        return tuple(ball for ball in self.home_balls if ball.clears(index))
+
+    def swing_balls(self, park_id: str, other_park_id: str) -> tuple[ParkShiftBall, ...]:
+        """Balls whose outcome differs between two parks.
+
+        These few balls are what an entire park-change number reduces to.
+        """
+        left = self.park_index(park_id)
+        right = self.park_index(other_park_id)
+        if left < 0 or right < 0:
+            return ()
+        return tuple(
+            ball for ball in self.home_balls if ball.clears(left) != ball.clears(right)
+        )
 
     @property
     def source_park_result(self) -> ParkShiftParkResult:
@@ -186,6 +320,13 @@ class HomeParkIdentity:
             "park_average_hr": self.park_average_hr,
             "help_hurt": self.help_hurt,
             "help_hurt_label": self.help_hurt_label,
+            "help_hurt_low": self.help_hurt_low,
+            "help_hurt_high": self.help_hurt_high,
+            "help_hurt_is_significant": self.help_hurt_is_significant,
+            "bootstrap_resamples": self.bootstrap_resamples,
+            "bootstrap_confidence": self.bootstrap_confidence,
+            "no_doubt_hr": self.no_doubt_hr,
+            "park_dependent_hr": self.park_dependent_hr,
         }
 
     def parkshift_score_view(self) -> dict:
@@ -270,26 +411,40 @@ class HomeParkIdentity:
                 park.to_dict() for park in self.source_park_results
             ],
             "parks": [park.to_dict() for park in self.parks],
+            "park_order": list(self.park_order),
+            "home_balls": [ball.to_dict() for ball in self.home_balls],
+            "no_doubt_hr": self.no_doubt_hr,
+            "park_dependent_hr": self.park_dependent_hr,
+            "dead_balls": self.dead_balls,
+            "source_team_inference": self.source_team_inference,
+            "help_hurt_low": self.help_hurt_low,
+            "help_hurt_high": self.help_hurt_high,
+            "source_park_hr_low": self.source_park_hr_low,
+            "source_park_hr_high": self.source_park_hr_high,
+            "help_hurt_is_significant": self.help_hurt_is_significant,
+            "bootstrap_resamples": self.bootstrap_resamples,
+            "bootstrap_confidence": self.bootstrap_confidence,
         }
 
 
-def get_home_park_identity(
+def load_identity_inputs(
     *,
     player: str | None = None,
     player_id: int | str | None = None,
     year: int,
-    source_team: str | None = None,
-    source_teams: tuple[str, ...] | None = None,
     cat: str = "xhr",
     player_type: str = "Batter",
-    game_types: tuple[str, ...] = ("R",),
     leaderboard_rows: list[dict] | None = None,
     detail_rows: list[dict] | None = None,
     schedule: dict | None = None,
     use_cache: bool = True,
-    require_home_rows: bool = True,
-    enrich_play_metadata: bool = True,
-) -> HomeParkIdentity:
+    need_leaderboard_team: bool = True,
+) -> tuple[list[dict], dict[str, GameContext], str | None]:
+    """Fetch the detail rows, schedule games, and leaderboard team for a player.
+
+    Shared by Home-Park Identity and the team-fit projection so both read the
+    same Savant payload and the same schedule.
+    """
     player_type = normalize_player_type(player_type)
     leaderboard_team: str | None = None
     if detail_rows is None:
@@ -307,7 +462,7 @@ def get_home_park_identity(
             player_row = find_player_row(leaderboard, player)
             resolved_player_id = str(player_row["player_id"])
             leaderboard_team = _optional_str(player_row.get("team_abbrev"))
-        elif source_team is None and source_teams is None:
+        elif need_leaderboard_team:
             leaderboard = leaderboard or get_leaderboard(
                 year=year,
                 cat=cat,
@@ -328,7 +483,68 @@ def get_home_park_identity(
         )
 
     resolved_schedule = schedule or get_schedule(year, use_cache=use_cache)
-    games = game_context_by_pk(resolved_schedule)
+    return detail_rows, game_context_by_pk(resolved_schedule), leaderboard_team
+
+
+def resolve_player_teams(
+    detail_rows: list[dict],
+    games: dict[str, GameContext],
+    *,
+    source_team: str | None = None,
+    source_teams: tuple[str, ...] | None = None,
+    player_type: str = "Batter",
+    game_types: tuple[str, ...] = ("R",),
+    leaderboard_team: str | None = None,
+    play_metadata_by_id: dict[str, dict] | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Resolve a player's club(s) using every strategy, best first."""
+    allowed_game_types = tuple(game_type.upper() for game_type in game_types)
+    try:
+        return _resolve_source_teams(
+            detail_rows,
+            games,
+            source_team=source_team,
+            source_teams=source_teams,
+            allowed_game_types=allowed_game_types,
+            player_type=normalize_player_type(player_type),
+            play_metadata_by_id=play_metadata_by_id,
+        )
+    except SourceTeamInferenceError:
+        if not leaderboard_team:
+            raise
+        return (_normalize_team(leaderboard_team),), "leaderboard"
+
+
+def get_home_park_identity(
+    *,
+    player: str | None = None,
+    player_id: int | str | None = None,
+    year: int,
+    source_team: str | None = None,
+    source_teams: tuple[str, ...] | None = None,
+    cat: str = "xhr",
+    player_type: str = "Batter",
+    game_types: tuple[str, ...] = ("R",),
+    leaderboard_rows: list[dict] | None = None,
+    detail_rows: list[dict] | None = None,
+    schedule: dict | None = None,
+    use_cache: bool = True,
+    require_home_rows: bool = True,
+    enrich_play_metadata: bool = True,
+) -> HomeParkIdentity:
+    player_type = normalize_player_type(player_type)
+    detail_rows, games, leaderboard_team = load_identity_inputs(
+        player=player,
+        player_id=player_id,
+        year=year,
+        cat=cat,
+        player_type=player_type,
+        leaderboard_rows=leaderboard_rows,
+        detail_rows=detail_rows,
+        schedule=schedule,
+        use_cache=use_cache,
+        need_leaderboard_team=source_team is None and source_teams is None,
+    )
     play_metadata_by_id = (
         _safe_play_metadata(detail_rows, use_cache=use_cache)
         if enrich_play_metadata
@@ -359,6 +575,9 @@ def get_home_park_identity(
     except SourceTeamInferenceError:
         if not leaderboard_team:
             raise
+        # Last resort. The leaderboard reports one team for the whole season, so
+        # this picks the wrong park for anyone traded mid-season. Flag it in the
+        # payload rather than presenting it as a confident answer.
         return calculate_home_park_identity(
             detail_rows,
             games,
@@ -368,6 +587,7 @@ def get_home_park_identity(
             game_types=game_types,
             require_home_rows=require_home_rows,
             play_metadata_by_id=play_metadata_by_id,
+            inference_strategy_override="leaderboard",
         )
 
 
@@ -382,6 +602,8 @@ def calculate_home_park_identity(
     game_types: tuple[str, ...] = ("R",),
     require_home_rows: bool = True,
     play_metadata_by_id: dict[str, dict] | None = None,
+    bootstrap_resamples: int = DEFAULT_RESAMPLES,
+    inference_strategy_override: str | None = None,
 ) -> HomeParkIdentity:
     player_type = normalize_player_type(player_type)
     if require_home_rows and not detail_rows:
@@ -392,7 +614,7 @@ def calculate_home_park_identity(
         )
 
     allowed_game_types = tuple(game_type.upper() for game_type in game_types)
-    teams = _resolve_source_teams(
+    teams, inference_strategy = _resolve_source_teams(
         detail_rows,
         games,
         source_team=source_team,
@@ -401,6 +623,8 @@ def calculate_home_park_identity(
         player_type=player_type,
         play_metadata_by_id=play_metadata_by_id,
     )
+    if inference_strategy_override:
+        inference_strategy = inference_strategy_override
     unknown_teams = [team for team in teams if team not in TEAM_HOME_PARK_ID]
     if unknown_teams:
         raise ValueError(
@@ -417,6 +641,15 @@ def calculate_home_park_identity(
     home_runs_by_park: dict[str, list[ParkShiftHomeRunMarker]] = {
         park_id: [] for park_id in parks
     }
+    park_order = tuple(SAVANT_PARK_CODES.values())
+    park_dependent_by_park = {park_id: 0 for park_id in parks}
+    borderline_by_park = {park_id: 0 for park_id in parks}
+    home_balls: list[ParkShiftBall] = []
+    flag_matrix: list[list[int]] = []
+    source_flags: list[int] = []
+    no_doubt_hr = 0
+    park_dependent_hr = 0
+    dead_balls = 0
     season_hr_total = 0
     actual_home_hr = 0
     source_park_hr = 0
@@ -453,20 +686,51 @@ def calculate_home_park_identity(
 
         home_rows += 1
         actual_home_hr += int(row.get("result") == "home_run")
-        source_park_hr += int(row.get(source_savant_code) or 0)
-        for savant_code, park_id in SAVANT_PARK_CODES.items():
-            clears_park = int(row.get(savant_code) or 0)
+        source_flag = int(row.get(source_savant_code) or 0)
+        source_park_hr += source_flag
+
+        # Count the parks this ball clears before building markers, so every
+        # marker can carry the ball's park count. That count is what separates
+        # a no-doubt homer from one that only leaves in a handful of parks.
+        row_flags = [int(row.get(code) or 0) for code in SAVANT_PARK_CODES]
+        ball_park_count = sum(row_flags)
+        if ball_park_count == NO_DOUBT_PARK_COUNT:
+            no_doubt_hr += 1
+        elif ball_park_count == 0:
+            dead_balls += 1
+        else:
+            park_dependent_hr += 1
+
+        ball_source_park_id = TEAM_HOME_PARK_ID[game.home_team]
+        metadata = (play_metadata_by_id or {}).get(str(row.get("play_id")))
+        home_balls.append(
+            _ball_sample(
+                row,
+                source_park_id=ball_source_park_id,
+                park_flags="".join(str(flag) for flag in row_flags),
+                park_count=ball_park_count,
+                metadata=metadata,
+            )
+        )
+        flag_matrix.append(row_flags)
+        source_flags.append(source_flag)
+
+        for index, (savant_code, park_id) in enumerate(SAVANT_PARK_CODES.items()):
+            clears_park = row_flags[index]
             totals[park_id] += clears_park
             if clears_park:
+                if ball_park_count < NO_DOUBT_PARK_COUNT:
+                    park_dependent_by_park[park_id] += 1
+                if ball_park_count <= BORDERLINE_PARK_COUNT:
+                    borderline_by_park[park_id] += 1
                 home_runs_by_park[park_id].append(
                     _home_run_marker(
                         row,
                         game=game,
-                        source_park_id=TEAM_HOME_PARK_ID[game.home_team],
-                        source_park_name=parks[TEAM_HOME_PARK_ID[game.home_team]].name,
-                        metadata=(
-                            play_metadata_by_id or {}
-                        ).get(str(row.get("play_id"))),
+                        source_park_id=ball_source_park_id,
+                        source_park_name=parks[ball_source_park_id].name,
+                        metadata=metadata,
+                        park_count=ball_park_count,
                     )
                 )
 
@@ -506,6 +770,12 @@ def calculate_home_park_identity(
                 parks[item[0]].name,
             ),
         )
+    bootstrap = bootstrap_park_totals(
+        flag_matrix,
+        source_flags,
+        list(park_order),
+        resamples=bootstrap_resamples,
+    )
     park_results = tuple(
         ParkShiftParkResult(
             rank=index,
@@ -516,6 +786,18 @@ def calculate_home_park_identity(
             projected_total_hr=non_source_home_hr + translated_hr,
             parkshift_score=translated_hr - park_average_hr,
             home_runs=tuple(home_runs_by_park[park_id]),
+            park_dependent_hr=park_dependent_by_park[park_id],
+            borderline_hr=borderline_by_park[park_id],
+            translated_hr_low=(
+                bootstrap.translated_hr[park_id].low
+                if park_id in bootstrap.translated_hr
+                else None
+            ),
+            translated_hr_high=(
+                bootstrap.translated_hr[park_id].high
+                if park_id in bootstrap.translated_hr
+                else None
+            ),
         )
         for index, (park_id, translated_hr) in enumerate(ranked, start=1)
     )
@@ -553,6 +835,22 @@ def calculate_home_park_identity(
         skipped_game_type_pks=tuple(skipped_game_type_pks),
         skipped_neutral_or_alt_site_pks=tuple(skipped_neutral_or_alt_site_pks),
         parks=park_results,
+        park_order=park_order,
+        home_balls=tuple(home_balls),
+        no_doubt_hr=no_doubt_hr,
+        park_dependent_hr=park_dependent_hr,
+        dead_balls=dead_balls,
+        source_team_inference=inference_strategy,
+        help_hurt_low=bootstrap.help_hurt.low if bootstrap.help_hurt else None,
+        help_hurt_high=bootstrap.help_hurt.high if bootstrap.help_hurt else None,
+        source_park_hr_low=(
+            bootstrap.source_park_hr.low if bootstrap.source_park_hr else None
+        ),
+        source_park_hr_high=(
+            bootstrap.source_park_hr.high if bootstrap.source_park_hr else None
+        ),
+        bootstrap_resamples=bootstrap.resamples,
+        bootstrap_confidence=bootstrap.confidence if bootstrap.resamples else 0.0,
     )
 
 
@@ -619,11 +917,15 @@ def _resolve_source_teams(
     allowed_game_types: tuple[str, ...],
     player_type: str,
     play_metadata_by_id: dict[str, dict] | None = None,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], str]:
+    """Resolve the player's home-park team(s) and report how it was determined."""
     if source_team or source_teams is not None:
-        return _normalize_source_teams(
-            source_team=source_team,
-            source_teams=source_teams,
+        return (
+            _normalize_source_teams(
+                source_team=source_team,
+                source_teams=source_teams,
+            ),
+            "explicit",
         )
 
     inferred = _infer_source_teams(
@@ -634,15 +936,110 @@ def _resolve_source_teams(
         play_metadata_by_id=play_metadata_by_id,
     )
     if inferred:
-        return inferred
+        return inferred, "detail_rows"
+
+    from_schedule = infer_teams_from_schedule(
+        detail_rows,
+        games,
+        allowed_game_types=allowed_game_types,
+    )
+    if from_schedule:
+        return from_schedule, "schedule"
 
     raise SourceTeamInferenceError(
-        "Could not infer source team from Savant detail rows. "
-        "Detail rows must include player-team fields or game feed metadata. "
+        "Could not infer source team from Savant detail rows or the schedule. "
+        "Detail rows must include player-team fields, game feed metadata, or "
+        "enough games to identify the player's club from home/away matchups. "
         "Known fields include "
         f"{', '.join(dict.fromkeys((*DETAIL_ROW_TEAM_FIELDS, *PITCHER_DETAIL_ROW_TEAM_FIELDS)))}. "
         "Pass --source-team for one home-team slice or --source-teams to combine "
         "multiple home-team slices."
+    )
+
+
+def infer_teams_from_schedule(
+    detail_rows: list[dict],
+    games: dict[str, GameContext],
+    *,
+    allowed_game_types: tuple[str, ...] = ("R",),
+) -> tuple[str, ...]:
+    """Infer the player's home-park team(s) from schedule matchups alone.
+
+    Savant's live detail rows do not carry a player-team field, and the previous
+    fallback simply trusted the season leaderboard team. That silently picks the
+    wrong park for anyone traded mid-season.
+
+    Every game the player appears in has exactly two clubs, and the player was on
+    one of them. A club that appears in *all* of a player's games is the only
+    club he can have played for. Traded players resolve to a small set of clubs
+    that together cover every game, so this greedily picks the club covering the
+    most remaining games until every game is accounted for.
+
+    Returns only the teams the player actually had home games with, ordered by
+    first appearance, since those are the ones that contribute a source park.
+    """
+    appearances: list[tuple[str, str, GameContext]] = []
+    seen_game_pks: set[str] = set()
+    for index, row in enumerate(detail_rows):
+        game_pk = str(row.get("game_pk") or "")
+        game = games.get(game_pk)
+        if game is None:
+            continue
+        if allowed_game_types and game.game_type.upper() not in allowed_game_types:
+            continue
+        if game_pk in seen_game_pks:
+            continue
+        seen_game_pks.add(game_pk)
+        appearances.append((_optional_str(row.get("game_date")) or "", f"{index:06d}", game))
+
+    if not appearances:
+        return ()
+
+    remaining = list(appearances)
+    covering_teams: list[str] = []
+    # Cap the number of clubs. A player with more than a few mid-season moves is
+    # past the point where this inference is trustworthy, and guessing there is
+    # worse than asking the caller for an explicit team.
+    while remaining and len(covering_teams) < 4:
+        game_sets: dict[str, set[str]] = {}
+        for _, _, game in remaining:
+            for team in (game.home_team, game.away_team):
+                if team in TEAM_HOME_PARK_ID:
+                    game_sets.setdefault(team, set()).add(game.game_pk)
+        if not game_sets:
+            return ()
+
+        best_count = max(len(games_for) for games_for in game_sets.values())
+        leaders = sorted(
+            team for team, games_for in game_sets.items() if len(games_for) == best_count
+        )
+        if len(leaders) > 1 and not _leaders_are_disjoint(leaders, game_sets):
+            # The tied clubs share games, so these matchups cannot say which one
+            # the player was on. A traded player's clubs never share a game, so
+            # that case stays resolvable while a genuine coin flip does not.
+            return ()
+
+        best_team = leaders[0]
+        covering_teams.append(best_team)
+        covered = game_sets[best_team]
+        remaining = [item for item in remaining if item[2].game_pk not in covered]
+
+    if remaining:
+        return ()
+
+    home_teams: dict[str, tuple[str, str]] = {}
+    for date, order, game in appearances:
+        if game.home_team not in covering_teams:
+            continue
+        source_park_id = TEAM_HOME_PARK_ID.get(game.home_team)
+        if source_park_id is None:
+            continue
+        if game.savant_park_code != PARK_ID_TO_SAVANT_CODE[source_park_id]:
+            continue
+        home_teams.setdefault(game.home_team, (date, order))
+
+    return tuple(
+        team for team, _ in sorted(home_teams.items(), key=lambda item: (item[1], item[0]))
     )
 
 
@@ -678,6 +1075,20 @@ def _infer_source_teams(
             key=lambda item: (item[1][0], item[1][1], item[0]),
         )
     )
+
+
+def _leaders_are_disjoint(leaders: list[str], game_sets: dict[str, set[str]]) -> bool:
+    """True when no two tied clubs appear in the same game.
+
+    Tied clubs that share games are opponents, and nothing in the schedule says
+    which side the player was on. Tied clubs with no game in common are the
+    signature of a mid-season trade, where both clubs are part of the answer.
+    """
+    for index, team in enumerate(leaders):
+        for other in leaders[index + 1 :]:
+            if game_sets[team] & game_sets[other]:
+                return False
+    return True
 
 
 def _team_for_row(
@@ -726,6 +1137,33 @@ def _player_name_from_row(row: dict, player_type: str) -> str | None:
     return _optional_str(row.get(field))
 
 
+def _ball_sample(
+    row: dict,
+    *,
+    source_park_id: str,
+    park_flags: str,
+    park_count: int,
+    metadata: dict | None = None,
+) -> ParkShiftBall:
+    metadata = metadata or {}
+    return ParkShiftBall(
+        play_id=_optional_str(row.get("play_id")),
+        game_pk=str(row.get("game_pk")),
+        game_date=_optional_str(row.get("game_date")),
+        result=_optional_str(row.get("result")),
+        source_park_id=source_park_id,
+        park_flags=park_flags,
+        park_count=park_count,
+        distance_ft=_optional_int(row.get("hr_distance"))
+        or _optional_int(metadata.get("distance_ft")),
+        launch_angle=_optional_int(row.get("launch_angle"))
+        or _optional_int(metadata.get("launch_angle")),
+        exit_velocity=_optional_float(row.get("exit_velocity"))
+        or _optional_float(metadata.get("exit_velocity")),
+        spray_angle_deg=_optional_float(metadata.get("spray_angle_deg")),
+    )
+
+
 def _home_run_marker(
     row: dict,
     *,
@@ -733,6 +1171,7 @@ def _home_run_marker(
     source_park_id: str,
     source_park_name: str,
     metadata: dict | None = None,
+    park_count: int | None = None,
 ) -> ParkShiftHomeRunMarker:
     metadata = metadata or {}
     spray_angle = _optional_float(metadata.get("spray_angle_deg"))
@@ -755,6 +1194,7 @@ def _home_run_marker(
         coord_x=coord_x,
         coord_y=coord_y,
         coordinate_source="mlb_statsapi" if spray_angle is not None else None,
+        park_count=park_count,
     )
 
 

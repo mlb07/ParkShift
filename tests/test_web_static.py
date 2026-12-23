@@ -81,6 +81,61 @@ def test_static_frontend_has_player_first_api_paths() -> None:
     assert "TODO" not in html + script
 
 
+def test_static_frontend_exposes_team_fit_compare_and_uncertainty() -> None:
+    html = (WEB_DIR / "index.html").read_text()
+    script = (WEB_DIR / "app.js").read_text()
+
+    # Club fit
+    assert 'id="teamFitList"' in html
+    assert 'id="teamFitHeading"' in html
+    assert 'id="toggleTeamFitButton"' in html
+    assert 'id="teamFitOrderSelect"' in html
+    assert 'id="teamFitLimitSelect"' in html
+    assert "renderTeamFit" in script
+    assert "/team-fit?" in script
+
+    # Park comparison overlay
+    assert 'id="compareParkSelect"' in html
+    assert 'id="toggleOverlayButton"' in html
+    assert 'id="swingSummary"' in html
+    assert "park-wall-compare" in script
+    assert "comparisonParkId" in script
+    assert "markersForPark" in script
+
+    # Near-miss / ball mix
+    assert 'id="nearMiss"' in html
+    assert "park_count" in script
+    assert "park_dependent_hr" in script
+    assert "renderNearMiss" in script
+
+    # Uncertainty
+    assert 'id="helpHurtInterval"' in html
+    assert "help_hurt_low" in script
+    assert "help_hurt_is_significant" in script
+    assert "renderConfidence" in script
+
+    # Source-team provenance
+    assert 'id="sourceNotice"' in html
+    assert "source_team_inference" in script
+
+
+def test_static_frontend_supports_a_backendless_data_set() -> None:
+    script = (WEB_DIR / "app.js").read_text()
+
+    assert "loadStaticIndex" in script
+    assert "fetchStaticIdentity" in script
+    assert "searchStaticPlayers" in script
+    assert "hasStaticData" in script
+    assert "requireDataSource" in script
+    assert "data/index.json" in script or "STATIC_INDEX_URL" in script
+    # A localhost origin can be a plain static server, so the guessed API base
+    # must be confirmed before the page relies on it.
+    assert "verifyGuessedApiBase" in script
+    assert "apiBaseWasGuessed" in script
+    # Wall profiles must resolve without an API or the ball map cannot draw.
+    assert "parks.json" in script
+
+
 def test_static_frontend_uses_identity_contract_fields() -> None:
     script = (WEB_DIR / "app.js").read_text()
 

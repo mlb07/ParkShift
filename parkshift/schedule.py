@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
 
-from parkshift.cache import default_cache_dir, load_or_fetch_json
+from parkshift.cache import default_cache_dir, load_or_fetch_json, season_cache_max_age
 from parkshift.savant_hr import fetch_text
 
 
@@ -109,6 +109,7 @@ def get_schedule(year: int, timeout: float = 30.0, use_cache: bool = True) -> di
         cache_path,
         lambda: fetch_schedule(year, timeout=timeout),
         use_cache=use_cache,
+        max_age_seconds=season_cache_max_age(year),
     )
 
 
@@ -117,19 +118,60 @@ def load_schedule_file(path: str | Path) -> dict:
 
 
 def game_context_by_pk(schedule: dict) -> dict[str, GameContext]:
+    """Map every real MLB matchup in a schedule by game_pk.
+
+    A season still being played carries postseason bracket placeholders such as
+    "AL Wild Card #1" at venue "TBD". Those are not clubs and have no park, so
+    they are skipped rather than allowed to fail the whole schedule. Use
+    `unmapped_team_ids` to see what was left out.
+    """
     games: dict[str, GameContext] = {}
     for date in schedule.get("dates", []):
         for game in date.get("games", []):
-            home_team_id = int(game["teams"]["home"]["team"]["id"])
-            away_team_id = int(game["teams"]["away"]["team"]["id"])
-            venue_id = int(game["venue"]["id"])
-            games[str(game["gamePk"])] = GameContext(
-                game_pk=str(game["gamePk"]),
-                game_type=str(game["gameType"]),
-                home_team=TEAM_ID_TO_ABBREV[home_team_id],
-                away_team=TEAM_ID_TO_ABBREV[away_team_id],
-                venue_id=venue_id,
-                venue_name=str(game["venue"]["name"]),
-                savant_park_code=VENUE_ID_TO_SAVANT_CODE.get(venue_id),
-            )
+            context = _game_context(game)
+            if context is not None:
+                games[context.game_pk] = context
     return games
+
+
+def _game_context(game: dict) -> GameContext | None:
+    try:
+        home_team_id = int(game["teams"]["home"]["team"]["id"])
+        away_team_id = int(game["teams"]["away"]["team"]["id"])
+        venue_id = int(game["venue"]["id"])
+        game_pk = str(game["gamePk"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    home_team = TEAM_ID_TO_ABBREV.get(home_team_id)
+    away_team = TEAM_ID_TO_ABBREV.get(away_team_id)
+    if home_team is None or away_team is None:
+        return None
+    return GameContext(
+        game_pk=game_pk,
+        game_type=str(game.get("gameType") or ""),
+        home_team=home_team,
+        away_team=away_team,
+        venue_id=venue_id,
+        venue_name=str(game.get("venue", {}).get("name") or ""),
+        savant_park_code=VENUE_ID_TO_SAVANT_CODE.get(venue_id),
+    )
+
+
+def unmapped_team_ids(schedule: dict) -> dict[int, str]:
+    """Team ids in a schedule that are not one of the 30 MLB clubs.
+
+    Expected to hold only postseason placeholders. Anything else means the club
+    mapping needs updating, for instance after an expansion or a rebrand.
+    """
+    unmapped: dict[int, str] = {}
+    for date in schedule.get("dates", []):
+        for game in date.get("games", []):
+            for side in ("home", "away"):
+                try:
+                    team = game["teams"][side]["team"]
+                    team_id = int(team["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if team_id not in TEAM_ID_TO_ABBREV:
+                    unmapped.setdefault(team_id, str(team.get("name") or ""))
+    return unmapped

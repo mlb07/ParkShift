@@ -37,47 +37,226 @@
     "parks"
   ],
   "properties": {
-    "contract_version": { "const": "1.0" },
-    "player_type": { "enum": ["Batter", "Pitcher"] },
-    "player_id": { "type": ["string", "null"] },
-    "player_name": { "type": ["string", "null"] },
-    "season": { "type": ["integer", "null"] },
-    "source_team": { "type": "string" },
-    "source_teams": { "type": "array", "items": { "type": "string" } },
-    "source_park_id": { "type": "string" },
-    "source_park_ids": { "type": "array", "items": { "type": "string" } },
-    "source_park_name": { "type": "string" },
-    "source_park_names": { "type": "array", "items": { "type": "string" } },
-    "cat": { "type": "string" },
-    "game_types": { "type": "array", "items": { "type": "string" } },
-    "home_hr_candidate_batted_balls": { "type": "integer" },
-    "season_hr_total": { "type": ["integer", "null"] },
-    "non_source_home_hr": { "type": ["integer", "null"] },
-    "actual_home_hr": { "type": "integer" },
-    "source_park_hr": { "type": "integer" },
-    "source_park_matches_actual": { "type": "boolean" },
-    "park_average_hr": { "type": "number" },
-    "help_hurt": { "type": "number" },
-    "help_hurt_label": { "type": "string" },
-    "skipped_missing_game": { "type": "integer" },
-    "skipped_game_type": { "type": "integer" },
-    "skipped_neutral_or_alt_site": { "type": "integer" },
-    "skipped_missing_game_pks": { "type": "array", "items": { "type": "string" } },
-    "skipped_game_type_pks": { "type": "array", "items": { "type": "string" } },
-    "skipped_neutral_or_alt_site_pks": { "type": "array", "items": { "type": "string" } },
+    "contract_version": {
+      "const": "1.0"
+    },
+    "player_type": {
+      "enum": [
+        "Batter",
+        "Pitcher"
+      ]
+    },
+    "player_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "player_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "season": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "source_team": {
+      "type": "string"
+    },
+    "source_teams": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source_park_id": {
+      "type": "string"
+    },
+    "source_park_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source_park_name": {
+      "type": "string"
+    },
+    "source_park_names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "cat": {
+      "type": "string"
+    },
+    "game_types": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "home_hr_candidate_batted_balls": {
+      "type": "integer"
+    },
+    "season_hr_total": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "non_source_home_hr": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "actual_home_hr": {
+      "type": "integer"
+    },
+    "source_park_hr": {
+      "type": "integer"
+    },
+    "source_park_matches_actual": {
+      "type": "boolean"
+    },
+    "park_average_hr": {
+      "type": "number"
+    },
+    "help_hurt": {
+      "type": "number"
+    },
+    "help_hurt_label": {
+      "type": "string"
+    },
+    "skipped_missing_game": {
+      "type": "integer"
+    },
+    "skipped_game_type": {
+      "type": "integer"
+    },
+    "skipped_neutral_or_alt_site": {
+      "type": "integer"
+    },
+    "skipped_missing_game_pks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skipped_game_type_pks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skipped_neutral_or_alt_site_pks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "source_park_result": {
       "anyOf": [
-        { "$ref": "#/$defs/park_result" },
-        { "type": "null" }
+        {
+          "$ref": "#/$defs/park_result"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "source_park_results": {
       "type": "array",
-      "items": { "$ref": "#/$defs/park_result" }
+      "items": {
+        "$ref": "#/$defs/park_result"
+      }
     },
     "parks": {
       "type": "array",
-      "items": { "$ref": "#/$defs/park_result" }
+      "items": {
+        "$ref": "#/$defs/park_result"
+      }
+    },
+    "park_order": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Park ids in the fixed column order used by home_balls.park_flags."
+    },
+    "home_balls": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/home_ball"
+      },
+      "description": "Every home HR-candidate batted ball with its 30-park outcome."
+    },
+    "no_doubt_hr": {
+      "type": "integer",
+      "description": "Home balls that clear all 30 parks."
+    },
+    "park_dependent_hr": {
+      "type": "integer",
+      "description": "Home balls that clear between 1 and 29 parks."
+    },
+    "dead_balls": {
+      "type": "integer",
+      "description": "Home balls that clear no park."
+    },
+    "source_team_inference": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "detail_rows",
+        "schedule",
+        "leaderboard"
+      ],
+      "description": "How the source team was determined. 'leaderboard' is the least reliable."
+    },
+    "help_hurt_low": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Lower bound of the bootstrap interval for help_hurt."
+    },
+    "help_hurt_high": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Upper bound of the bootstrap interval for help_hurt."
+    },
+    "source_park_hr_low": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Lower bound of the bootstrap interval for source_park_hr."
+    },
+    "source_park_hr_high": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Upper bound of the bootstrap interval for source_park_hr."
+    },
+    "help_hurt_is_significant": {
+      "type": "boolean",
+      "description": "True when the help_hurt interval excludes zero."
+    },
+    "bootstrap_resamples": {
+      "type": "integer",
+      "description": "Resample count. 0 when too few balls for an interval."
+    },
+    "bootstrap_confidence": {
+      "type": "number",
+      "description": "Confidence level of the reported intervals."
     }
   },
   "$defs": {
@@ -94,16 +273,53 @@
         "home_runs"
       ],
       "properties": {
-        "rank": { "type": "integer" },
-        "park_id": { "type": "string" },
-        "park_name": { "type": "string" },
-        "savant_code": { "type": "string" },
-        "translated_hr": { "type": "integer" },
-        "projected_total_hr": { "type": ["integer", "null"] },
-        "parkshift_score": { "type": "number" },
+        "rank": {
+          "type": "integer"
+        },
+        "park_id": {
+          "type": "string"
+        },
+        "park_name": {
+          "type": "string"
+        },
+        "savant_code": {
+          "type": "string"
+        },
+        "translated_hr": {
+          "type": "integer"
+        },
+        "projected_total_hr": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "parkshift_score": {
+          "type": "number"
+        },
         "home_runs": {
           "type": "array",
-          "items": { "$ref": "#/$defs/home_run_marker" }
+          "items": {
+            "$ref": "#/$defs/home_run_marker"
+          }
+        },
+        "park_dependent_hr": {
+          "type": "integer"
+        },
+        "borderline_hr": {
+          "type": "integer"
+        },
+        "translated_hr_low": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "translated_hr_high": {
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -120,15 +336,119 @@
         "spray_angle_deg"
       ],
       "properties": {
-        "play_id": { "type": ["string", "null"] },
-        "game_pk": { "type": "string" },
-        "game_date": { "type": ["string", "null"] },
-        "distance_ft": { "type": ["integer", "null"] },
-        "launch_angle": { "type": ["integer", "null"] },
-        "exit_velocity": { "type": ["number", "null"] },
-        "spray_angle_deg": { "type": ["number", "null"] }
+        "play_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "game_pk": {
+          "type": "string"
+        },
+        "game_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "distance_ft": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launch_angle": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_velocity": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "spray_angle_deg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "park_count": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "is_no_doubt": {
+          "type": "boolean"
+        },
+        "is_borderline": {
+          "type": "boolean"
+        }
       },
       "additionalProperties": false
+    },
+    "home_ball": {
+      "type": "object",
+      "properties": {
+        "play_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "game_pk": {
+          "type": "string"
+        },
+        "game_date": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_park_id": {
+          "type": "string"
+        },
+        "park_flags": {
+          "type": "string",
+          "description": "One '1'/'0' per park, ordered by park_order."
+        },
+        "park_count": {
+          "type": "integer"
+        },
+        "distance_ft": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "launch_angle": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_velocity": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "spray_angle_deg": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

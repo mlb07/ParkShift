@@ -1,16 +1,27 @@
 from __future__ import annotations
 
 import json
+import os
+import random
 import re
+import threading
+import time
 import unicodedata
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
-from parkshift.cache import default_cache_dir, load_or_fetch_json
+from parkshift.cache import default_cache_dir, load_or_fetch_json, season_cache_max_age
 
 
 BASEBALL_SAVANT_HOME_RUNS_URL = "https://baseballsavant.mlb.com/leaderboard/home-runs"
+
+DEFAULT_MIN_REQUEST_INTERVAL = 1.0
+DEFAULT_MAX_RETRIES = 4
+DEFAULT_BACKOFF_BASE = 1.5
+DEFAULT_BACKOFF_CAP = 30.0
+RETRY_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 SAVANT_PARK_CODES = {
     "laa": "angel",
@@ -52,6 +63,80 @@ class SavantHomeRunError(ValueError):
     pass
 
 
+class SavantRateLimitError(SavantHomeRunError):
+    """Raised when a host keeps refusing requests after every retry."""
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+class _HostThrottle:
+    """Keeps a minimum spacing between requests to each host.
+
+    Savant's Home Run Tracker endpoints are undocumented and used by their own
+    page JavaScript. Batch runs fan out over many players, so space the calls
+    out rather than firing them back to back.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_allowed: dict[str, float] = {}
+
+    def wait(self, host: str, interval: float) -> None:
+        if interval <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            earliest = self._next_allowed.get(host, 0.0)
+            delay = max(0.0, earliest - now)
+            self._next_allowed[host] = max(now, earliest) + interval
+        if delay:
+            time.sleep(delay)
+
+    def penalize(self, host: str, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            earliest = max(self._next_allowed.get(host, 0.0), now)
+            self._next_allowed[host] = earliest + seconds
+
+    def reset(self) -> None:
+        with self._lock:
+            self._next_allowed.clear()
+
+
+_THROTTLE = _HostThrottle()
+
+
+def _retry_after_seconds(error: HTTPError) -> float | None:
+    raw = error.headers.get("Retry-After") if error.headers else None
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(str(raw).strip()))
+    except ValueError:
+        return None
+
+
+def _backoff_seconds(attempt: int, base: float, cap: float) -> float:
+    window = min(cap, base * (2**attempt))
+    return random.uniform(0.0, window)
+
+
 def build_leaderboard_url(
     *,
     year: int,
@@ -87,6 +172,14 @@ def build_details_url(
 
 
 def fetch_text(url: str, timeout: float = 30.0) -> str:
+    """Fetch a URL with per-host throttling and retry with exponential backoff.
+
+    Tunable with PARKSHIFT_MIN_REQUEST_INTERVAL and PARKSHIFT_MAX_RETRIES.
+    Set the interval to 0 to disable throttling (tests do this).
+    """
+    interval = _env_float("PARKSHIFT_MIN_REQUEST_INTERVAL", DEFAULT_MIN_REQUEST_INTERVAL)
+    max_retries = _env_int("PARKSHIFT_MAX_RETRIES", DEFAULT_MAX_RETRIES)
+    host = urlsplit(url).netloc or url
     request = Request(
         url,
         headers={
@@ -97,8 +190,47 @@ def fetch_text(url: str, timeout: float = 30.0) -> str:
             )
         },
     )
-    with urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8")
+
+    last_error: Exception | None = None
+    for attempt in range(max_retries + 1):
+        _THROTTLE.wait(host, interval)
+        sleep_for = 0.0
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                return response.read().decode("utf-8")
+        except HTTPError as error:
+            last_error = error
+            if error.code not in RETRY_STATUS_CODES:
+                raise
+            wait_for = _retry_after_seconds(error)
+            if wait_for is None:
+                wait_for = _backoff_seconds(attempt, DEFAULT_BACKOFF_BASE, DEFAULT_BACKOFF_CAP)
+            if error.code == 429:
+                # Back the whole host off, not just this call, so a batch run
+                # stops hammering an endpoint that is already refusing. The
+                # throttle applies the delay on the next wait(), so do not also
+                # sleep here or the wait would be counted twice.
+                _THROTTLE.penalize(host, wait_for)
+            else:
+                sleep_for = wait_for
+        except (URLError, TimeoutError, ConnectionError) as error:
+            last_error = error
+            sleep_for = _backoff_seconds(attempt, DEFAULT_BACKOFF_BASE, DEFAULT_BACKOFF_CAP)
+
+        if attempt >= max_retries:
+            break
+        if sleep_for:
+            time.sleep(sleep_for)
+
+    if isinstance(last_error, HTTPError) and last_error.code == 429:
+        raise SavantRateLimitError(
+            f"{host} refused {max_retries + 1} requests in a row with HTTP 429. "
+            "Wait a few minutes, or raise PARKSHIFT_MIN_REQUEST_INTERVAL to slow "
+            "batch runs down."
+        ) from last_error
+    raise SavantHomeRunError(
+        f"Request to {host} failed after {max_retries + 1} attempts: {last_error}"
+    ) from last_error
 
 
 def fetch_leaderboard(
@@ -142,6 +274,7 @@ def get_leaderboard(
             timeout=timeout,
         ),
         use_cache=use_cache,
+        max_age_seconds=season_cache_max_age(year),
     )
 
 
@@ -183,6 +316,7 @@ def get_details(
             timeout=timeout,
         ),
         use_cache=use_cache,
+        max_age_seconds=season_cache_max_age(year),
     )
 
 

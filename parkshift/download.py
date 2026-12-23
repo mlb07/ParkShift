@@ -43,14 +43,14 @@ def download_savant_home_run_data(
         min_hr=min_hr,
     )
     leaderboard_html = fetch_text(leaderboard_url, timeout=timeout)
-    leaderboard_path = output_path / f"savant_hr_{year}_{cat}.html"
+    leaderboard_path = output_path / _leaderboard_filename(year, cat, player_type)
     leaderboard_path.write_text(leaderboard_html)
 
     leaderboard_rows = _top_leaderboard_rows(
         extract_leaderboard_data(leaderboard_html),
         top=top,
     )
-    details_dir = output_path / f"savant_details_{year}_{cat}"
+    details_dir = output_path / _details_dirname(year, cat, player_type)
     details_dir.mkdir(parents=True, exist_ok=True)
 
     player_ids: list[str] = []
@@ -75,6 +75,23 @@ def download_savant_home_run_data(
         player_count=len(player_ids),
         player_ids=tuple(player_ids),
     )
+
+
+def _leaderboard_filename(year: int, cat: str, player_type: str) -> str:
+    """Keep batter and pitcher downloads in separate files.
+
+    Both player types share the leaderboard URL shape, so an unqualified name
+    would have one overwriting the other in the same output directory.
+    """
+    if str(player_type).strip().lower().startswith("pitch"):
+        return f"savant_hr_{year}_{cat}_pitcher.html"
+    return f"savant_hr_{year}_{cat}.html"
+
+
+def _details_dirname(year: int, cat: str, player_type: str) -> str:
+    if str(player_type).strip().lower().startswith("pitch"):
+        return f"savant_details_{year}_{cat}_pitcher"
+    return f"savant_details_{year}_{cat}"
 
 
 def _top_leaderboard_rows(rows: list[dict], *, top: int) -> list[dict]:

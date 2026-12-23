@@ -24,6 +24,7 @@ def run_home_park_validation_workflow(
     year: int,
     top: int = 50,
     cat: str = "xhr",
+    player_type: str = "Batter",
     schedule_json: str | Path | None = None,
     skip_existing: bool = False,
 ) -> ValidationWorkflowResult:
@@ -35,6 +36,7 @@ def run_home_park_validation_workflow(
         year=year,
         top=top,
         cat=cat,
+        player_type=player_type,
         skip_existing=skip_existing,
     )
     if schedule_json:
@@ -63,9 +65,13 @@ def run_home_park_validation_workflow(
         leaderboard,
         details_by_player_id,
         schedule,
+        player_type=player_type,
     )
     summary = validation_summary(results)
-    results_path = output_path / f"home_park_identity_validation_{year}_{cat}.json"
+    suffix = "_pitcher" if str(player_type).strip().lower().startswith("pitch") else ""
+    results_path = (
+        output_path / f"home_park_identity_validation_{year}_{cat}{suffix}.json"
+    )
     results_path.write_text(
         json.dumps(
             {

@@ -56,8 +56,10 @@ Current display rule:
 - The frontend no longer exposes source-team controls in the normal workflow.
   It sends player id + season, and the backend resolves source teams. When
   detail rows include per-row team data, traded-player home parks can be
-  combined automatically. Live Savant detail rows may still lack those team
-  fields, in which case the backend falls back to the leaderboard team.
+  combined automatically. Live Savant detail rows still lack those team fields,
+  so the backend now infers the club from schedule matchups, which handles
+  traded players correctly. The leaderboard team remains only as a last resort
+  and is flagged in the payload as `source_team_inference: "leaderboard"`.
 
 ## Important Discovery
 
@@ -113,8 +115,24 @@ Top 50 2024 HR hitters, regular season home splits:
 Players: 50
 Checked: 50
 Statuses: {'PASS': 50}
-Actual home HR: 728
-Source-park HR: 728
+Actual home HR: 743
+Source-park HR: 743
+Total diff: +0
+Player MAE: 0.00
+```
+
+The 743 total supersedes an earlier 728. Traded players now contribute every
+home park they actually played in rather than only their leaderboard club, so
+the home slice covers more games. Reconstruction is still exact.
+
+The same check for pitchers, top 25 qualified 2024 HR allowed:
+
+```text
+Players: 25
+Checked: 25
+Statuses: {'PASS': 25}
+Actual home HR: 318
+Source-park HR: 318
 Total diff: +0
 Player MAE: 0.00
 ```
@@ -458,7 +476,7 @@ python -m pytest -q
 Current expected result at the time of this handoff:
 
 ```text
-43 passed
+187 passed
 ```
 
 Batch validate downloaded details:
@@ -596,6 +614,97 @@ NYY home split: actual 4, source 4, PASS
   - Internally use `AZ` for Arizona in schedule/team mapping.
   - `ARI` is accepted in some normalization paths.
   - `OAK` is used for 2024 Athletics; `ATH` aliases exist in MLB mapping.
+
+## Recent Additions
+
+These landed after the original handoff was written.
+
+### Club Fit (`parkshift/teamfit.py`)
+
+Home-Park Identity consumes only the home half of a player's detail rows. The
+road rows carry the same 30-park flags and were being discarded. `project_team_fit`
+uses both halves plus the destination club's real venue distribution:
+
+- Home balls are re-scored against the destination club's home park.
+- Road balls are weighted by how often that club visits each venue, producing a
+  fractional expectation.
+
+Invariant worth preserving: for a player's actual club, `projected_home_hr` must
+equal `actual_home_hr` exactly. Verified across the top 50 2024 batters with zero
+mismatches. Road expectation lands within ~1.2 HR of actual road HR on average.
+
+Entry points: `get_team_fit`, `project_team_fit`, `team_venue_distribution`,
+CLI `parkshift team-fit`, API `GET /team-fit`.
+
+### Confidence Intervals (`parkshift/uncertainty.py`)
+
+`bootstrap_park_totals` resamples the home balls with replacement and reports
+percentile intervals for `help_hurt`, `source_park_hr`, and each park's
+`translated_hr`. The seed is fixed so a cached response and a fresh one never
+disagree. Fewer than 2 balls returns an empty result rather than a fake interval.
+`help_hurt_is_significant` is false when the interval straddles zero.
+
+Pass `bootstrap_resamples=0` to skip it in bulk paths such as validation.
+
+### Near-Miss Data
+
+Each ball's park count comes from summing its 30 flags rather than trusting the
+`ct` column. `no_doubt_hr`, `park_dependent_hr`, and `dead_balls` sit at the
+identity level; `park_dependent_hr` and `borderline_hr` sit per park.
+
+`home_balls` is new in the contract: every home ball once, with `park_flags` as a
+30-character string aligned to `park_order`. This is what lets the browser show
+the balls that *fail* in a park, which is what the comparison overlay needs. It
+also replaces the per-park `home_runs` duplication, which is roughly 30x larger.
+
+### Source Team Inference (`infer_teams_from_schedule`)
+
+The old fallback trusted the season leaderboard team, which silently picks the
+wrong park for anyone traded mid-season. Every game has exactly two clubs and the
+player was on one of them, so a greedy set cover over `game_pk -> {home, away}`
+identifies the club(s). Tied clubs that share games are opponents and the
+inference refuses; tied clubs with no shared game are a trade and both are kept.
+
+Resolution order is now: explicit -> detail-row team fields -> schedule ->
+leaderboard. `source_team_inference` records which was used, and `leaderboard`
+is surfaced as a caveat in the CLI and UI.
+
+Effect on the validation baseline: the top-50 2024 home HR total moved from 728
+to 743 because traded players now contribute both home parks instead of one.
+Still 50/50 PASS with MAE 0.00.
+
+### Snapshots (`parkshift/snapshot.py`)
+
+`build_snapshot` pins a season's leaderboard, schedule, and per-player details
+with a manifest. `identity_from_snapshot` and `team_fit_from_snapshot` run with
+no network. One failing player is recorded in the manifest rather than aborting.
+
+### Request Throttling
+
+`fetch_text` spaces requests per host and retries 408/425/429/5xx with
+exponential backoff and jitter, honoring `Retry-After`. A 429 penalizes the whole
+host so a batch run stops hammering an endpoint that is already refusing.
+Configured with `PARKSHIFT_MIN_REQUEST_INTERVAL` and `PARKSHIFT_MAX_RETRIES`;
+tests set the interval to 0 via `tests/conftest.py`.
+
+### Static Site Data
+
+`scripts/build_static_site_data.py` writes `web/data/` so the Pages deployment is
+a working product rather than a demo. Payloads are slimmed by dropping the
+duplicated per-park `home_runs`, which the browser rebuilds from `home_balls`.
+`web/data/parks.json` ships the wall contours the ball map needs.
+
+Note for the frontend: a localhost origin is not proof an API exists, since it
+may be a plain static server previewing the Pages build. `verifyGuessedApiBase`
+probes `/parks` before the page commits to API mode.
+
+### Pitcher Mode
+
+Now validated to the batter standard: top 25 qualified 2024 pitchers, 318 actual
+home HR allowed against 318 source-park HR, MAE 0.00, all resolved by schedule
+inference including three traded pitchers. `player_type` threads through
+`validation.py`, `workflow.py`, and `download.py`, where batter and pitcher
+downloads previously collided on the same filenames.
 
 ## Next Backend Steps
 
