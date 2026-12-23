@@ -1266,7 +1266,7 @@ async function runApi() {
   setError("");
   const spec = currentRunSpec();
   const useStatic = !hasApiBase();
-  const payload = useStatic ? await fetchStaticIdentity(spec) : await fetchIdentity(spec);
+  const payload = await fetchReport(spec);
   state.data = payload;
   state.selectedParkId = "";
   state.comparePark = "";
@@ -1336,15 +1336,6 @@ function hasStaticData() {
 
 function hasDataSource() {
   return hasApiBase() || hasStaticData();
-}
-
-function requireApiBase(action) {
-  if (hasApiBase()) {
-    return true;
-  }
-  setError(`${action} needs a ParkShift API. Run the local app or open this page with ?api_base=https://your-api-host.`);
-  setStatus("API unavailable", true);
-  return false;
 }
 
 function requireDataSource(action) {
@@ -1443,6 +1434,41 @@ async function fetchStaticIdentity(spec) {
     throw new Error(`Precomputed report ${entry.key} is missing from the data set.`);
   }
   return response.json();
+}
+
+function fetchReport(spec) {
+  return hasApiBase() ? fetchIdentity(spec) : fetchStaticIdentity(spec);
+}
+
+function staticLeaders(season, limit) {
+  const playerType = selectedPlayerType();
+  const cat = selectedCat();
+  return staticPlayers()
+    .filter((entry) => (
+      playerTypeValue(entry.player_type) === playerType
+      && String(entry.season) === String(season)
+      && entry.cat === cat
+    ))
+    .sort((a, b) => b.hr_total - a.hr_total || a.player.localeCompare(b.player))
+    .slice(0, limit);
+}
+
+// The published reports cover the season's top home run totals in one mode, so
+// hide the controls they cannot answer: the other mode, and "fewest" rankings,
+// which would rank the leaders' tail rather than the league's.
+function limitControlsToStaticData() {
+  const cats = new Set(staticPlayers().map((entry) => entry.cat));
+  $$("[data-cat-mode]").forEach((button) => {
+    button.hidden = !cats.has(button.dataset.catMode);
+  });
+  $(".mode-toggle-wide").hidden = cats.size < 2;
+  if (!cats.has(selectedCat())) {
+    setSelectedCat([...cats][0]);
+  }
+  state.leaderboardOrder = "high";
+  const orderSelect = $("#leaderboardOrderSelect");
+  orderSelect.value = "high";
+  orderSelect.hidden = true;
 }
 
 function describeStaticCoverage() {
@@ -1814,12 +1840,22 @@ function handleAddBatch() {
 }
 
 async function handleLoadLeaders() {
-  if (!requireApiBase("Season leaders")) {
+  if (!requireDataSource("Season leaders")) {
     return;
   }
   try {
     setBusy(true, "Loading season leaders");
     setError("");
+    if (!hasApiBase()) {
+      const season = validSeason();
+      state.seasonLeaders = staticLeaders(season, Number($("#leaderLimitSelect").value) || 10);
+      renderSeasonLeaders();
+      if (!state.seasonLeaders.length) {
+        setError(`No precomputed ${selectedPlayerType().toLowerCase()} leaders for ${season}. This data set covers ${describeStaticCoverage()}.`);
+      }
+      setStatus(`${state.seasonLeaders.length} leaders loaded`);
+      return;
+    }
     const params = new URLSearchParams({
       year: validSeason(),
       limit: $("#leaderLimitSelect").value || "10",
@@ -1922,7 +1958,7 @@ function handleQueueLeaders() {
 }
 
 async function handleRunBatch() {
-  if (!requireApiBase("Batch runs")) {
+  if (!requireDataSource("Batch runs")) {
     return;
   }
   if (!state.queue.length) {
@@ -1941,9 +1977,11 @@ async function handleRunBatch() {
       spec.status = "running";
       renderQueue();
       setStatus(`Running ${index + 1} of ${state.queue.length}: ${spec.label}`);
-      const payload = await fetchIdentity(spec);
+      const payload = await fetchReport(spec);
       state.data = payload;
       state.selectedParkId = "";
+      state.comparePark = "";
+      state.teamFit = payload.team_fit || null;
       render(payload);
       saveHistory(payload);
       spec.status = "done";
@@ -2291,6 +2329,7 @@ async function bootstrapDataSource() {
     await loadStaticIndex();
   }
   if (!hasApiBase() && hasStaticData()) {
+    limitControlsToStaticData();
     setStatus(`Precomputed data set: ${describeStaticCoverage()}`);
   } else if (!hasDataSource()) {
     setStatus("Demo data loaded");

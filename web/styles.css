@@ -1781,6 +1781,12 @@ body.view-parkshift-score .player-block {
    Responsive
    ========================================================================== */
 
+.mode-toggle[hidden],
+.segmented[hidden],
+.mini-select[hidden] {
+  display: none;
+}
+
 @media (max-width: 1180px) {
   .content-grid {
     grid-template-columns: minmax(0, 1fr) 320px;
@@ -1848,6 +1854,27 @@ body.view-parkshift-score .player-block {
   .mark {
     width: 32px;
     height: 26px;
+  }
+
+  .topbar-inner {
+    gap: 12px;
+  }
+
+  .wordmark {
+    flex: 0 0 auto;
+    gap: 9px;
+  }
+
+  .run-status {
+    display: block;
+    min-height: 0;
+    line-height: 22px;
+  }
+
+  .run-status::before {
+    display: inline-block;
+    margin-right: 8px;
+    vertical-align: 1px;
   }
 
   .segmented {

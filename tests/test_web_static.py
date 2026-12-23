@@ -132,6 +132,11 @@ def test_static_frontend_supports_a_backendless_data_set() -> None:
     # must be confirmed before the page relies on it.
     assert "verifyGuessedApiBase" in script
     assert "apiBaseWasGuessed" in script
+    # Leaders and the batch queue must work from the published files too.
+    assert "staticLeaders" in script
+    assert "limitControlsToStaticData" in script
+    assert 'requireDataSource("Season leaders")' in script
+    assert 'requireDataSource("Batch runs")' in script
     # Wall profiles must resolve without an API or the ball map cannot draw.
     assert "parks.json" in script
 
